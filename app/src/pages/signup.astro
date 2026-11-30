@@ -1,0 +1,56 @@
+---
+export const prerender = false;
+import AuthLayout from "../layouts/AuthLayout.astro";
+import ProviderButtons from "../components/ProviderButtons.astro";
+import { authErrorText } from "../lib/auth-errors.js";
+import { backend } from "../lib/backend.js";
+
+// Only allow same-site redirects, so ?next= can't be used to bounce someone off-site.
+function safeNextOf(raw) {
+  return raw && raw.startsWith("/") && !raw.startsWith("//") ? raw : "/app";
+}
+const nextParam = Astro.url.searchParams.get("next");
+const safeNext = safeNextOf(nextParam);
+
+if (Astro.locals.user) return Astro.redirect(safeNext);
+
+let error = authErrorText(Astro.url.searchParams.get("error"));
+let values = { email: "", name: "", orgName: "" };
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  values = {
+    email: String(form.get("email") || ""),
+    name: String(form.get("name") || ""),
+    orgName: String(form.get("orgName") || ""),
+  };
+  // The hidden field is the source of truth on POST: a query string isn't guaranteed to survive a form submit across browsers.
+  const postNext = safeNextOf(String(form.get("next") || ""));
+  // No password here. The organisation is made and a link is emailed; the password is chosen after the address is confirmed.
+  const { ok, data } = await backend.post("/api/auth/signup", { ...values, next: postNext });
+  if (!ok) {
+    error = (typeof data.error === "string" ? data.error : data.error?.message) || "Something went wrong.";
+  } else {
+    return Astro.redirect(`/check-email?email=${encodeURIComponent(values.email.trim())}&next=${encodeURIComponent(postNext)}`);
+  }
+}
+---
+<AuthLayout title="Create account — CiteXL" split heading="Create your CiteXL account" sub="Tell us who you are. We email you a link to confirm your address and set your password, then you name your organisation.">
+  {error && <div class="notice err" role="alert"><p>{error}</p></div>}
+  <ProviderButtons next={safeNext} />
+  <form method="POST" class="au-form">
+    <input type="hidden" name="next" value={safeNext} />
+    <div class="fld">
+      <label for="name">Your name</label>
+      <input id="name" name="name" type="text" value={values.name} placeholder="Jane Doe" autocomplete="name" required autofocus />
+    </div>
+    <div class="fld">
+      <label for="email">Work email</label>
+      <input id="email" name="email" type="email" value={values.email} autocomplete="email" required />
+    </div>
+    <button class="btn" type="submit">Continue</button>
+      </form>
+  <p class="au-alt" slot="below">
+    Already have an account? <a href={`/login${nextParam ? `?next=${encodeURIComponent(safeNext)}` : ""}`}>Sign in</a>
+  </p>
+</AuthLayout>

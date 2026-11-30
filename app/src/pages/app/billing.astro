@@ -1,0 +1,272 @@
+---
+export const prerender = false;
+import AppShell from "../../layouts/AppShell.astro";
+import { backend, cookieOf } from "../../lib/backend.js";
+const CATEGORIES = ["#2563eb", "#ea580c", "#0d9488", "#db2777", "#7c3aed", "#65a30d", "#0891b2", "#ca8a04", "#4f46e5", "#e11d48", "#475569", "#059669"];
+const categoryColor = (i) => CATEGORIES[((i % CATEGORIES.length) + CATEGORIES.length) % CATEGORIES.length];
+
+/* What the organisation spends and what it is allowed to: this month against the cap, by website and by service, the recent charges,
+   the limits, and (when credit is switched on for this deployment) the balance and history. No payment is taken here unless a payment
+   provider is connected; otherwise credit is added by CiteXL. Owners and admins only. */
+const user = Astro.locals.user;
+const cookie = cookieOf(Astro.request);
+const mayView = user.role === "admin" || ["owner", "admin"].includes(user.org_role || "owner");
+if (!mayView) return Astro.redirect("/app");
+
+let error = "";
+let notice = "";
+const checkoutState = Astro.url.searchParams.get("checkout") || "";
+const requestedPlan = (Astro.url.searchParams.get("plan") || "").trim().toLowerCase();
+const requestedInterval = Astro.url.searchParams.get("interval") === "year" ? "year" : "month";
+if (checkoutState === "success") notice = "Payment confirmed. Your plan and credit balance update as soon as Stripe delivers the confirmation.";
+else if (checkoutState === "cancelled") notice = "Checkout cancelled. No charge was made.";
+
+const msg = (r) => (typeof r.data?.error === "string" ? r.data.error : r.data?.error?.message) || "Something went wrong.";
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const action = String(form.get("action") || "");
+  if (action === "topup") {
+    const r = await backend.post("/api/v1/billing/checkout", { amount_usd: String(form.get("amount_usd") || ""), return_path: "/app/billing" }, cookie);
+    if (r.ok && r.data.url) return Astro.redirect(r.data.url);
+    error = msg(r);
+  } else if (action === "subscribe") {
+    const r = await backend.post("/api/v1/billing/subscribe", { plan_id: String(form.get("plan_id") || ""), interval: String(form.get("interval") || "month"), return_path: "/app/billing" }, cookie);
+    if (r.ok && r.data.url) return Astro.redirect(r.data.url);
+    error = msg(r);
+  } else if (action === "portal") {
+    const r = await backend.post("/api/v1/billing/portal", { return_path: "/app/billing" }, cookie);
+    if (r.ok && r.data.url) return Astro.redirect(r.data.url);
+    error = msg(r);
+  }
+}
+
+const [spendRes, summaryRes, invoicesRes, plansRes] = await Promise.all([
+  backend.get("/api/v1/organisation/spend", cookie),
+  backend.get("/api/v1/billing/summary", cookie),
+  backend.get("/api/v1/billing/invoices", cookie),
+  backend.get("/api/v1/billing/plans", cookie),
+]);
+if (spendRes.status === 401) return Astro.redirect("/login?next=/app/billing");
+const s = spendRes.ok ? spendRes.data : null;
+const sum = summaryRes.ok ? summaryRes.data : null;
+const invoices = invoicesRes.ok ? invoicesRes.data.invoices || [] : [];
+const plans = plansRes.ok ? plansRes.data.plans || [] : [];
+const usd = (n, d = 2) => `$${Number(n || 0).toFixed(d)}`;
+const pct = s ? Math.min(100, Math.round((s.spent_usd / Math.max(s.cap_usd, 0.01)) * 100)) : 0;
+const when = (t) => new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const SERVICE = {};
+const LOGO = new Set();
+const LOGO_FILE = {};
+const svcColor = (k, i) => categoryColor(i + 1);
+const bars = (rows, total) => rows.map((r, i) => ({ ...r, color: r.color || categoryColor(i), pct: total > 0 ? (r.value / total) * 100 : 0 }));
+const KIND = { grant: "Free monthly credit", usage: "Usage", topup: "Credit added", refund: "Refund", adjustment: "Adjustment by CiteXL" };
+---
+
+<AppShell title="Billing — CiteXL" active="billing" user={user}>
+  <div class="page-head">
+    <h1>Billing</h1>
+    <p>What {user.org_name || "your organisation"} spends, and what it is allowed to.</p>
+  </div>
+
+  {error && <div class="notice err" role="alert"><p>{error}</p></div>}
+  {notice && <div class="notice ok" role="status"><p>{notice}</p></div>}
+
+  {!s ? <div class="panel"><p>Billing could not be loaded. Try again in a moment.</p></div> : (
+    <>
+      <div class="panel">
+        <h3>This month ({s.period})</h3>
+        <div class="bl-meter" role="img" aria-label={`${usd(s.spent_usd)} of ${usd(s.cap_usd)} used`}><i class={s.over_cap ? "over" : pct >= 80 ? "near" : ""} style={`width:${pct}%`}></i></div>
+        <p class="bl-line"><b>{usd(s.spent_usd)}</b> of the {usd(s.cap_usd)} monthly cap · {usd(s.remaining_usd)} left{s.over_cap ? " · over the cap, paid jobs are parked" : ""}</p>
+        <p class="hint">The cap protects the organisation: paid jobs such as rank checks and AI answers are parked once a month's spend would pass it. {user.org_role === "owner" ? "You can change it on the Organisation page." : "Only the owner changes it."}</p>
+      </div>
+
+      <div class="bl-stats">
+        <div class="bl-stat"><span>Spent this month</span><b>{usd(s.spent_usd)}</b><small>{pct}% of the cap</small></div>
+        <div class="bl-stat"><span>Left under the cap</span><b>{usd(s.remaining_usd)}</b><small>cap {usd(s.cap_usd)}</small></div>
+        {s.credit?.enabled && <div class="bl-stat"><span>Credit balance</span><b>{usd(s.credit.balance_usd)}</b><small>{usd(s.credit.free_credit_remaining_usd)} free this month</small></div>}
+        <div class="bl-stat"><span>Biggest cost</span><b>{s.by_connector[0] ? (SERVICE[s.by_connector[0].connector] || s.by_connector[0].connector) : "none yet"}</b><small>{s.by_connector[0] ? usd(s.by_connector[0].spend_usd) : ""}</small></div>
+      </div>
+
+      <div class="bl-two">
+        <div class="panel">
+          <h3>By website</h3>
+          {s.by_project.length === 0 && s.unattributed_usd === 0 ? <p class="hint">Nothing spent yet this month.</p> : (
+            <ul class="bl-bars">
+              {bars([...s.by_project.map((p) => ({ label: p.name, value: Number(p.spend_usd) || 0 })), ...(s.unattributed_usd > 0 ? [{ label: "Not tied to one website", value: Number(s.unattributed_usd), color: "#cbd3df" }] : [])], s.spent_usd).map((r) => (
+                <li><span class="bl-lab"><i style={`background:${r.color}`}></i>{r.label}</span><span class="bl-track"><i style={`width:${Math.max(2, r.pct)}%;background:${r.color}`}></i></span><b>{usd(r.value)}</b><em>{r.pct.toFixed(0)}%</em></li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <div class="panel">
+          <h3>By service</h3>
+          {s.by_connector.length === 0 ? <p class="hint">Nothing spent yet this month.</p> : (
+            <ul class="bl-bars">
+              {bars(s.by_connector.slice().sort((a, b) => (Number(b.spend_usd) || 0) - (Number(a.spend_usd) || 0)).map((c, i) => ({ label: SERVICE[c.connector] || (c.connector ? c.connector.charAt(0).toUpperCase() + c.connector.slice(1) : ""), key: c.connector, value: Number(c.spend_usd) || 0, color: svcColor(c.connector, i) })), s.spent_usd).map((r) => (
+                <li><span class="bl-lab">{LOGO_FILE[r.key] && LOGO.has(r.key) ? <img src={`/platform-logos/${LOGO_FILE[r.key]}.svg`} alt="" width="16" height="16" /> : <i style={`background:${r.color}`}></i>}{r.label}</span><span class="bl-track"><i style={`width:${Math.max(2, r.pct)}%;background:${r.color}`}></i></span><b>{usd(r.value)}</b><em>{r.pct.toFixed(0)}%</em></li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3>Limits</h3>
+        <table class="data bl-table"><tbody>
+          <tr><td>Websites</td><td class="num">{s.limits.projects_used}{s.limits.max_projects != null ? ` of ${s.limits.max_projects}` : " (no limit)"}</td></tr>
+          <tr><td>People (members, viewers and open invitations)</td><td class="num">{s.limits.members_used + s.limits.invitations_pending}{s.limits.max_members != null ? ` of ${s.limits.max_members}` : " (no limit)"}</td></tr>
+        </tbody></table>
+        <p class="hint">Limits are set by CiteXL. Archive a website or withdraw an invitation to make room, or contact us to raise one.</p>
+      </div>
+
+      <div class="panel">
+        <div class="bl-plan-head">
+          <div>
+            <h3>Plan &amp; subscription</h3>
+            <p class="hint">Current plan: <b>{sum?.plan?.name || "Free"}</b>{sum?.status ? ` (${sum.status})` : ""}{sum?.cancel_at_period_end ? " · cancels at period end" : ""}.</p>
+          </div>
+          {sum?.portal_available && user.org_role === "owner" && (
+            <form method="POST">
+              <input type="hidden" name="action" value="portal" />
+              <button class="btn btn-secondary" type="submit">Manage subscription &amp; cards</button>
+            </form>
+          )}
+        </div>
+        {plans.length > 0 && (
+          <div class="bl-plans">
+            {plans.map((p) => {
+              const isCurrent = sum?.plan?.id === p.id;
+              const isSelected = requestedPlan === p.id;
+              const price = requestedInterval === "year" ? p.yearly_price_usd : p.monthly_price_usd;
+              const suffix = requestedInterval === "year" ? "/year" : "/month";
+              return (
+                <article class={`bl-plan ${isSelected ? "pick" : ""} ${isCurrent ? "cur" : ""}`}>
+                  <div class="bl-plan-top">
+                    <h4>{p.name}</h4>
+                    {isCurrent && <span class="badge pass">Current</span>}
+                    {!isCurrent && isSelected && <span class="badge">Selected</span>}
+                  </div>
+                  <p class="hint">{p.description}</p>
+                  <div class="bl-plan-price"><b>${price}</b><span>{suffix}</span></div>
+                  <ul class="bl-plan-feat">
+                    {p.limits?.max_projects && <li>{p.limits.max_projects} project{p.limits.max_projects === 1 ? "" : "s"} · {p.limits.max_members || 2} seats</li>}
+                    {p.limits?.ai_answers_per_month && <li>{Number(p.limits.ai_answers_per_month).toLocaleString("en-US")} AI answers/mo</li>}
+                    {p.monthly_free_credit_usd != null && <li>${p.monthly_free_credit_usd} monthly usage credit</li>}
+                  </ul>
+                  {user.org_role === "owner" && s.credit?.enabled && sum?.topup?.configured ? (
+                    <form method="POST" class="bl-plan-act">
+                      <input type="hidden" name="action" value="subscribe" />
+                      <input type="hidden" name="plan_id" value={p.id} />
+                      <input type="hidden" name="interval" value={requestedInterval} />
+                      <button class={`btn ${isSelected ? "" : "btn-secondary"}`} type="submit" disabled={isCurrent}>
+                        {isCurrent ? "Active plan" : `Choose ${p.name}`}
+                      </button>
+                    </form>
+                  ) : null}
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <div class="panel">
+        <h3>Credit</h3>
+        {!s.credit.enabled ? (
+          <p class="bl-line">Credit is not switched on for this deployment, so nothing is charged. Spend is still tracked above.</p>
+        ) : (
+          <>
+            <div class="bl-kpis">
+              <div><span class="hint">Balance</span><b>{usd(s.credit.balance_usd)}</b></div>
+              <div><span class="hint">Free credit left this month</span><b>{usd(s.credit.free_credit_remaining_usd)}</b></div>
+              {sum?.plan && <div><span class="hint">Plan</span><b>{sum.plan.name}</b></div>}
+            </div>
+            {sum?.low_credit && <div class="notice info" style="margin:12px 0"><p>Credit is running low. Paid jobs are refused once it runs out.</p></div>}
+            {sum?.topup?.configured ? (
+              <form method="POST" class="bl-topup">
+                <input type="hidden" name="action" value="topup" />
+                <div class="fld"><label for="bl-amt">Add credit (US dollars)</label><input id="bl-amt" name="amount_usd" type="number" min={sum.topup.min_usd} max={sum.topup.max_usd} step="1" value="20" /></div>
+                <button class="btn" type="submit">Add credit</button>
+              </form>
+            ) : (
+              <p class="hint">Online payment is not connected yet. To add credit, contact CiteXL; it is added to the ledger below with a note.</p>
+            )}
+            <h3 class="bl-sub">Ledger</h3>
+            {s.credit.ledger.length === 0 ? <p class="hint">No entries yet.</p> : (
+              <div class="table-wrap">
+                <table class="data">
+                  <thead><tr><th>When</th><th>What</th><th class="num">Amount</th><th class="num">Balance</th></tr></thead>
+                  <tbody>
+                    {s.credit.ledger.map((l) => (
+                      <tr><td class="bl-nowrap">{when(l.at)}</td><td>{KIND[l.kind] || l.kind}{l.connector ? ` · ${l.connector}` : ""}{l.note && <div class="hint">{l.note}</div>}</td><td class={`num ${l.amount_usd < 0 ? "bl-neg" : "bl-pos"}`}>{l.amount_usd < 0 ? "-" : "+"}{usd(Math.abs(l.amount_usd), 4)}</td><td class="num">{usd(l.balance_after_usd, 2)}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      <div class="panel">
+        <h3>Recent charges</h3>
+        {s.recent.length === 0 ? <p class="hint">No charges yet.</p> : (
+          <div class="table-wrap">
+            <table class="data">
+              <thead><tr><th>When</th><th>Service</th><th>Website</th><th class="num">Cost</th></tr></thead>
+              <tbody>{s.recent.map((r) => <tr><td class="bl-nowrap">{when(r.at)}</td><td>{r.connector}{r.note && <div class="hint">{r.note}</div>}</td><td>{r.project || "—"}</td><td class="num">{usd(r.cost_usd, 4)}</td></tr>)}</tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {invoices.length > 0 && (
+        <div class="panel">
+          <h3>Invoices</h3>
+          <table class="data"><tbody>{invoices.map((i) => <tr><td>{i.number || "Invoice"}</td><td>{i.description || ""}</td><td class="num">{usd(i.amount_usd)}</td><td class="num">{i.hosted_url ? <a href={i.hosted_url}>View</a> : ""}</td></tr>)}</tbody></table>
+        </div>
+      )}
+    </>
+  )}
+</AppShell>
+
+<style>
+  .bl-meter { height: 8px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
+  .bl-meter i { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
+  .bl-meter { height: 12px; } .bl-meter i { background: #1c4fd8; } .bl-meter i.near { background: #d97706; } .bl-meter i.over { background: #d93025; }
+  .bl-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0; background: var(--surface, #fff); border: 1px solid var(--border, #e3e6ee); border-radius: 12px; margin-bottom: 16px; overflow: hidden; }
+  .bl-stat { display: grid; gap: 4px; padding: 16px 18px; border-right: 1px solid var(--border, #e3e6ee); } .bl-stat:last-child { border-right: 0; }
+  .bl-stat span { font-size: 13px; color: var(--text-2); } .bl-stat b { font-size: 22px; overflow-wrap: anywhere; font-weight: 650; letter-spacing: -0.02em; line-height: 1.1; } .bl-stat small { font-size: 12.5px; color: var(--text-3, #6b7488); }
+  .bl-bars { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+  .bl-bars li { display: grid; grid-template-columns: minmax(130px, 1.2fr) 2fr 70px 40px; align-items: center; gap: 12px; font-size: 14px; }
+  .bl-lab { display: inline-flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; } .bl-lab > i { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+  .bl-track { height: 12px; border-radius: 4px; background: rgba(28, 79, 216, .07); overflow: hidden; } .bl-track i { display: block; height: 100%; border-radius: 4px; }
+  .bl-bars b { text-align: right; font-variant-numeric: tabular-nums; } .bl-bars em { font-style: normal; color: var(--text-3, #6b7488); font-size: 12.5px; text-align: right; }
+  @media (max-width: 640px) { .bl-bars li { grid-template-columns: 1fr 60px; } .bl-track { grid-column: 1 / -1; order: 3; } .bl-bars em { display: none; } }
+  .bl-line { margin: 10px 0 8px; font-size: 14px; color: var(--text-2); }
+  .bl-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 16px; }
+  .bl-two .panel { margin: 0; }
+  .bl-table td { padding-top: 8px; padding-bottom: 8px; }
+  .bl-kpis { display: flex; gap: 32px; flex-wrap: wrap; margin-bottom: 8px; }
+  .bl-kpis div { display: grid; gap: 2px; }
+  .bl-kpis b { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .bl-topup { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; margin: 12px 0; }
+  .bl-sub { margin: 20px 0 8px !important; }
+  .bl-nowrap { white-space: nowrap; }
+  .bl-neg { color: var(--fail-ink) !important; }
+  .bl-pos { color: var(--pass-ink) !important; }
+  .bl-plan-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  .bl-plan-head h3 { margin-bottom: 4px; }
+  .bl-plans { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+  .bl-plan { border: 1px solid var(--border, #e3e6ee); border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 8px; background: var(--surface, #fff); }
+  .bl-plan.pick { border-color: #1c4fd8; box-shadow: 0 0 0 1px #1c4fd8; }
+  .bl-plan.cur { background: rgba(28, 79, 216, 0.03); }
+  .bl-plan-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .bl-plan-top h4 { margin: 0; font-size: 16px; }
+  .bl-plan-price { display: flex; align-items: baseline; gap: 4px; }
+  .bl-plan-price b { font-size: 24px; font-weight: 650; letter-spacing: -0.02em; }
+  .bl-plan-price span { font-size: 13px; color: var(--text-3, #6b7488); }
+  .bl-plan-feat { list-style: none; margin: 4px 0 8px; padding: 0; display: grid; gap: 4px; font-size: 13px; color: var(--text-2); }
+  .bl-plan-act { margin-top: auto; }
+  .bl-plan-act .btn { width: 100%; }
+</style>

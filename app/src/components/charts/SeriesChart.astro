@@ -1,0 +1,211 @@
+---
+/**
+ * SeriesChart: the multi-series time chart behind SeriesLine and SeriesArea (use those). One line per series on a
+ * shared axis, a hover/focus card for one point in time (Left/Right/Home/End on the keyboard), a legend, and a data
+ * table.
+ *
+ * The null gap rule: a null in `values` is a gap. The line breaks there; it is never joined across the gap and never
+ * drawn as 0. A reading with no neighbours is drawn as a single dot.
+ *
+ * Data
+ *   x       string[]       one label per reading. ISO dates ("2026-10-08") give a true time axis; anything else is
+ *                          spaced evenly.
+ *   series  { id: string, name: string, values: (number | null)[], tone?: "accent" | "good" | "warn" | "bad" | "muted" }[]
+ *           values[i] belongs to x[i]. tone fixes the colour; otherwise the first series is the accent and the rest
+ *           take the kit's series colours in order.
+ * Props
+ *   area      boolean = false    fill under each line (SeriesArea sets this)
+ *   unit      "%" | "$" | ""     how values are written
+ *   decimals  number = 0         decimals for "%" values
+ *   yMin, yMax  number?          axis limits; default 0 to a round number above the data
+ *   bands     boolean = false    shade the score bands (Weak 0 to 30, Fair 31 to 70, Good 71 to 90, Excellent 91 to 100); use with 0 to 100 scores
+ *   n         number | null      sample size behind the readings, shown as a chip (thin under thinBelow)
+ *   nLabel    string = "readings"
+ *   thinBelow number = 20
+ *   title, description
+ *
+ * States: nothing to plot is the empty state. With one reading in all the chart says a trend needs at least two.
+ */
+import ChartFrame from "./ChartFrame.astro";
+import TimeAxes from "./TimeAxes.astro";
+import {
+  isNum, fmtDate, fmtPct, fmtUsd, fmtInt, fmtCompact, niceTicks, xPositions, pickIndices, splitRuns, linePath, areaPath, parseDay, BANDS, clamp,
+} from "./chart-utils.js";
+
+interface S { id: string; name: string; values: (number | null)[]; tone?: "accent" | "good" | "warn" | "bad" | "muted" }
+interface Props {
+  x: string[];
+  series: S[];
+  area?: boolean;
+  unit?: "%" | "$" | "";
+  decimals?: number;
+  yMin?: number;
+  yMax?: number;
+  bands?: boolean;
+  n?: number | null;
+  nLabel?: string;
+  thinBelow?: number;
+  title?: string;
+  description?: string;
+  emptyTitle?: string;
+  emptyHint?: string;
+}
+
+const {
+  x = [],
+  series = [],
+  area = false,
+  unit = "",
+  decimals = 0,
+  yMin,
+  yMax,
+  bands = false,
+  n = null,
+  nLabel = "readings",
+  thinBelow = 20,
+  title = "Trend",
+  description = "",
+  emptyTitle = "No readings yet",
+  emptyHint = "The line starts with the first reading.",
+} = Astro.props;
+
+const fmt = (v: number | null | undefined) =>
+  !isNum(v) ? "n/a" : unit === "%" ? fmtPct(v, decimals) : unit === "$" ? fmtUsd(v) : Number.isInteger(v) ? fmtInt(v) : (v as number).toFixed(1);
+const fmtTick = (v: number) => (unit === "%" ? `${v}%` : unit === "$" ? `$${fmtCompact(v)}` : fmtCompact(v));
+// Two readings on one day (for example two audits) would both read "Nov 6": when x carries a time, add it for the days that repeat.
+const dayOf = (s: string) => String(s).slice(0, 10);
+const hasTime = x.length > 1 && x.every((d) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(d)));
+const dayCounts = new Map<string, number>();
+for (const d of x) dayCounts.set(dayOf(d), (dayCounts.get(dayOf(d)) || 0) + 1);
+const repeats = (s: string) => hasTime && (dayCounts.get(dayOf(s)) || 0) > 1;
+const clock = (s: string) => String(s).slice(11, 16);
+const label = (s: string) => (Number.isFinite(parseDay(s)) ? (repeats(s) ? `${fmtDate(s)} · ${clock(s)}` : fmtDate(s)) : String(s).slice(0, 12));
+const labelLong = (s: string) => (Number.isFinite(parseDay(s)) ? (repeats(s) ? `${fmtDate(s, "long")} · ${clock(s)}` : fmtDate(s, "long")) : String(s));
+
+const N = (v: unknown): number => v as number;
+const W = 640, H = 280, L = 48, R = 16, T = 12, B = 32;
+const base = H - B;
+const all: number[] = [];
+for (const s of series) for (const v of s.values) if (isNum(v)) all.push(v);
+const hasData = x.length > 0 && all.length > 0;
+const dataMin = all.length ? Math.min(...all) : 0;
+const dataMax = all.length ? Math.max(...all) : 1;
+let lo = isNum(yMin) ? (yMin as number) : Math.min(0, dataMin);
+let hi = isNum(yMax) ? (yMax as number) : bands ? 100 : dataMax * 1.08;
+if (unit === "%" && !isNum(yMax)) hi = Math.min(100, Math.max(hi, 10));
+if (hi <= lo) hi = lo + 1;
+const t = niceTicks(lo, hi, 4);
+const top = isNum(yMax) || bands ? hi : unit === "%" ? Math.min(100, t.max) : t.max;
+const bottom = lo;
+const span = top - bottom || 1;
+const px = (() => {
+  const times = hasTime && x.length > 0 ? x.map((d) => Date.parse(String(d))) : [];
+  if (times.length === x.length && times.every(Number.isFinite) && times[times.length - 1] > times[0]) return times.map((t) => (t - times[0]) / (times[times.length - 1] - times[0]));
+  return xPositions(x);
+})();
+const xOf = (i: number) => L + px[i] * (W - L - R);
+const yOf = (v: number) => base - ((clamp(v, bottom, top) - bottom) / span) * (base - T);
+const yTicks = t.ticks.filter((v: number) => v >= bottom - 1e-9 && v <= top + 1e-9).map((v: number) => ({ y: yOf(v), label: fmtTick(v) }));
+const xTicks = pickIndices(x.length, 5).map((i: number) => ({ x: xOf(i), label: label(x[i]) }));
+
+const cls = (s: S, i: number) => (s.tone ? `ck-tone-${s.tone}` : i === 0 ? "ck-c0" : `ck-c${((i - 1) % 7) + 1}`);
+const runsOf = (s: S) => splitRuns(s.values);
+const points = all.length;
+const xs = x.map((_, i) => xOf(i).toFixed(1)).join(",");
+
+const bandRects = BANDS.map((b: { band: string; from: number; to: number; tone: string }, i: number) => {
+  const edges = [0, 31, 71, 91, 100];
+  const a = edges[i], z = edges[i + 1];
+  return { ...b, y0: yOf(Math.min(z, top)), y1: yOf(Math.max(a, bottom)), show: z > bottom && a < top };
+});
+
+const lastOf = (s: S) => {
+  for (let i = s.values.length - 1; i >= 0; i--) if (isNum(s.values[i])) return s.values[i] as number;
+  return null;
+};
+const aria = hasData
+  ? `${title}. ${series.length} series, ${label(x[0])} to ${label(x[x.length - 1])}. Latest: ${series.slice(0, 4).map((s) => `${s.name} ${fmt(lastOf(s))}`).join(", ")}. A table of the data follows the chart.`
+  : "No data.";
+---
+
+<ChartFrame
+  title={title}
+  description={description}
+  n={n}
+  nLabel={nLabel}
+  thinBelow={thinBelow}
+  empty={!hasData}
+  emptyTitle={emptyTitle}
+  emptyHint={emptyHint}
+>
+
+
+  <div class="ck-plot" data-xs={xs} data-vbw={W} tabindex="0" role="group" aria-label={`${title}. Use the left and right arrow keys to read each point.`}>
+    <svg class="ck-svg" viewBox={`0 0 ${W} ${H}`} data-vbw={W} role="img" aria-label={aria}>
+      <title>{title}</title>
+      {bands && bandRects.map((b) => b.show && (
+        <>
+          <rect x={L} y={b.y0} width={W - L - R} height={Math.max(0, b.y1 - b.y0)} style="fill:var(--c)" opacity="0.07" class={`ck-g-${b.tone}`} />
+          <text x={L + 6} y={b.y0 + 4} dominant-baseline="hanging" class="ck-t-sm" opacity="0.9">{b.band}</text>
+        </>
+      ))}
+      <TimeAxes left={L} right={W - R} baseline={base} yTicks={yTicks} xTicks={xTicks} />
+      {series.map((s, si) => (
+        <g class={cls(s, si)}>
+          {runsOf(s).map((run) => (
+            run.length > 1 ? (
+              <>
+                {area && <path class="ck-area" d={areaPath(run, xOf, yOf, base)} />}
+                <path class="ck-line" d={linePath(run, xOf, yOf)} />
+              </>
+            ) : (
+              <circle class="ck-dot" cx={xOf(run[0].i)} cy={yOf(run[0].v)} r={x.length === 1 ? "5.5" : "3.5"} />
+            )
+          ))}
+        </g>
+      ))}
+      {x.map((_, i) => (
+        <g class="ck-focus" data-i={i}>
+          <line class="ck-guide" x1={xOf(i)} x2={xOf(i)} y1={T} y2={base} />
+          {series.map((s, si) => isNum(s.values[i]) && (
+            <circle class={`ck-dot ${cls(s, si)}`} cx={xOf(i)} cy={yOf(N(s.values[i]))} r={x.length === 1 ? "6" : "4"} />
+          ))}
+        </g>
+      ))}
+    </svg>
+  </div>
+
+  <div class="ck-cards">
+    {x.map((xv, i) => (
+      <div data-i={i}>
+        <p class="ck-tip-title">{labelLong(xv)}</p>
+        {series.map((s, si) => (
+          <div class="ck-tip-row">
+            <span class={`ck-sw ${cls(s, si)}`}></span>
+            <span>{s.name}</span>
+            <b>{fmt(s.values[i])}</b>
+          </div>
+        ))}
+      </div>
+    ))}
+  </div>
+
+  <Fragment slot="legend">
+    {series.length > 1 && (
+      <ul class="ck-legend">
+        {series.map((s, si) => (
+          <li class={cls(s, si)}><span class="ck-sw is-line"></span><span>{s.name}</span><b>{fmt(lastOf(s))}</b></li>
+        ))}
+      </ul>
+    )}
+  </Fragment>
+
+  <table slot="table">
+    <thead><tr><th scope="col">Date</th>{series.map((s) => <th scope="col" class="num">{s.name}</th>)}</tr></thead>
+    <tbody>
+      {x.map((xv, i) => (
+        <tr><th scope="row">{label(xv)}</th>{series.map((s) => <td class="num">{fmt(s.values[i])}</td>)}</tr>
+      ))}
+    </tbody>
+  </table>
+</ChartFrame>

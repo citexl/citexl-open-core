@@ -1,0 +1,174 @@
+---
+export const prerender = false;
+import AppShell from "../../layouts/AppShell.astro";
+import { backend, cookieOf } from "../../lib/backend.js";
+
+/* The organisation's own page: preferences, the monthly spend cap, which pages it has, and who can do what. Everyone in the
+   organisation can read it; owners and admins change the preferences, only the owner changes the cap. */
+const user = Astro.locals.user;
+const cookie = cookieOf(Astro.request);
+let error = "";
+let notice = "";
+const msg = (res) => (typeof res.data?.error === "string" ? res.data.error : res.data?.error?.message) || "Something went wrong.";
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const action = String(form.get("action") || "");
+  let res = null;
+  if (action === "settings") { res = await backend.post("/api/v1/organisation/settings", { country: String(form.get("country") || ""), timezone: String(form.get("timezone") || ""), logo_url: String(form.get("logo_url") || ""), brand_color: String(form.get("brand_color") || "") }, cookie); if (res.ok) notice = "Saved."; }
+  else if (action === "cap") { res = await backend.post("/api/v1/organisation/spend-cap", { cap_usd: String(form.get("cap_usd") || "") }, cookie); if (res.ok) notice = "Spend cap saved."; }
+  else if (action === "service_caps") {
+    for (const key of String(form.get("keys") || "").split(",").filter(Boolean)) { res = await backend.post("/api/v1/organisation/service-cap", { service: key, cap_usd: String(form.get("svc_" + key) ?? "") }, cookie); if (!res.ok) break; }
+    if (res && res.ok) notice = "Service caps saved.";
+  }
+  else if (action === "rename") { res = await backend.post("/api/v1/team/organisation/rename", { name: String(form.get("name") || "") }, cookie); if (res.ok) notice = "Renamed."; }
+  if (res && !res.ok) error = msg(res);
+}
+
+const [orgRes, rolesRes] = await Promise.all([backend.get("/api/v1/organisation", cookie), backend.get("/api/v1/team/roles", cookie)]);
+if (orgRes.status === 401) return Astro.redirect("/login?next=/app/organisation");
+const o = orgRes.ok ? orgRes.data : null;
+const r = rolesRes.ok ? rolesRes.data : { roles: [], permissions: [] };
+const ROLE = { owner: "Owner", admin: "Admin", member: "Member", viewer: "Viewer" };
+const usd = (n) => `$${Number(n || 0).toFixed(2)}`;
+const pct = o ? Math.min(100, Math.round((o.spend.spent_usd / Math.max(o.spend.cap_usd, 0.01)) * 100)) : 0;
+const zones = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
+---
+
+<AppShell title="Organisation — CiteXL" active="organisation" user={user}>
+  <div class="page-head">
+    <h1>Organisation</h1>
+    <p>{o?.organisation?.name || "Your organisation"}: preferences, spending, the pages it can use, and what each role can do.</p>
+  </div>
+
+  {error && <div class="notice err" role="alert"><p>{error}</p></div>}
+  {notice && <div class="notice ok" role="status"><p>{notice}</p></div>}
+
+  {!o ? <div class="panel"><p>The organisation could not be loaded. Try again in a moment.</p></div> : (
+    <>
+      <div class="panel">
+        <h3>General</h3>
+        <form method="POST" class="og-form">
+          <input type="hidden" name="action" value="settings" />
+          <div class="fld"><label for="og-country">Default country</label><input id="og-country" name="country" type="text" value={o.settings.country} maxlength="2" placeholder="Not set, e.g. IN" disabled={!o.can_edit_settings} /><span class="hint">{o.settings.country ? "Two letters. New projects start with this market." : "Not set yet. Two letters, for example IN. New projects start with this market, and reports use it for date formats."}</span></div>
+          <div class="fld">
+            <label for="og-tz">Timezone</label>
+            <input id="og-tz" name="timezone" type="text" list="og-zones" value={o.settings.timezone} placeholder="Not set, e.g. Asia/Kolkata" disabled={!o.can_edit_settings} />
+            <datalist id="og-zones">{zones.map((z) => <option value={z} />)}</datalist>
+            <span class="hint">Used to show dates in reports and the activity log.</span>
+          </div>
+          <div class="fld"><label for="og-logo">Logo address</label><input id="og-logo" name="logo_url" type="url" value={o.settings.logo_url} placeholder="https://yourcompany.com/logo.png" disabled={!o.can_edit_settings} /><span class="hint">An https address of an image. It shows next to your organisation name.</span></div>
+          <div class="fld"><label for="og-brand">Report colour</label><input id="og-brand" name="brand_color" type="text" value={o.settings.brand_color} placeholder="#0f5fd7" maxlength="7" disabled={!o.can_edit_settings} /><span class="hint">A hex colour for the heading rule of your printed reports. Empty uses the CiteXL blue.</span></div>
+          {o.can_edit_settings ? <button class="btn" type="submit">Save</button> : <p class="hint">Only an owner or admin can change these.</p>}
+        </form>
+      </div>
+
+      <div class="panel">
+        <h3>Spending</h3>
+        <p class="og-lead">Paid jobs such as rank checks and AI answers are parked once this month's spend would pass the cap.</p>
+        <div class="og-meter" role="img" aria-label={`${usd(o.spend.spent_usd)} of ${usd(o.spend.cap_usd)} used`}><i class={o.spend.over_cap ? "over" : ""} style={`width:${pct}%`}></i></div>
+        <p class="og-meter-text"><b>{usd(o.spend.spent_usd)}</b> of {usd(o.spend.cap_usd)} used in {o.spend.period} · {usd(o.spend.remaining_usd)} left</p>
+        {o.can_edit_cap ? (
+          <form method="POST" class="og-inline">
+            <input type="hidden" name="action" value="cap" />
+            <div class="fld"><label for="og-cap">Monthly cap (US dollars)</label><input id="og-cap" name="cap_usd" type="number" min="0" max="100000" step="0.01" value={o.spend.cap_usd} /></div>
+            <button class="btn btn-secondary" type="submit">Save cap</button>
+          </form>
+        ) : <p class="hint">Only the owner changes the cap. <a href="/app/team">Ask your owner</a>.</p>}
+
+        <h4 class="og-h4">By service</h4>
+        <p class="og-lead">A cap on one service stops that service when it is reached, even if the monthly cap has room. {o.can_edit_cap ? "Leave a box empty to use the CiteXL default." : "Only the owner changes these."}</p>
+        <form method="POST">
+          <input type="hidden" name="action" value="service_caps" />
+          <input type="hidden" name="keys" value={o.services.map((s) => s.key).join(",")} />
+          <table class="data og-svc">
+            <thead><tr><th>Service</th><th class="num">Used this month</th><th class="num">Cap</th></tr></thead>
+            <tbody>
+              {o.services.map((s) => (
+                <tr>
+                  <td>{s.label}</td>
+                  <td class="num">{usd(s.spent_usd)}</td>
+                  <td class="num">
+                    {o.can_edit_cap
+                      ? <input name={"svc_" + s.key} type="number" min="0" max="100000" step="0.01" value={s.own_cap_usd ?? ""} placeholder={s.default_cap_usd === null ? "No cap" : `Default ${usd(s.default_cap_usd)}`} aria-label={`${s.label} monthly cap in US dollars`} />
+                      : (s.cap_usd === null ? "No cap" : usd(s.cap_usd))}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {o.can_edit_cap && <div class="og-actions"><button class="btn btn-secondary" type="submit">Save service caps</button></div>}
+        </form>
+      </div>
+
+      <div class="panel">
+        <h3>Limits</h3>
+        <ul class="og-list">
+          <li><div><b>Websites</b><span class="hint">Archived websites do not count.</span></div><span class="og-use">{o.limits.projects_used}{o.limits.max_projects !== null ? ` of ${o.limits.max_projects}` : ""}</span></li>
+          <li><div><b>People</b><span class="hint">Members and viewers, plus invitations still open.</span></div><span class="og-use">{o.limits.members_used + o.limits.invitations_pending}{o.limits.max_members !== null ? ` of ${o.limits.max_members}` : ""}</span></li>
+        </ul>
+        {(o.limits.max_projects !== null || o.limits.max_members !== null) && <p class="hint">Limits start from the CiteXL default and are raised by CiteXL. Contact us to raise one.</p>}
+      </div>
+
+      <div class="panel">
+        <h3>Pages this organisation can use</h3>
+        <ul class="og-list">
+          {o.features.map((f) => (
+            <li><div><b>{f.label}</b><span class="hint">{f.pages}</span></div>{f.enabled ? <span class="badge pass">On</span> : <span class="badge warn">Off</span>}</li>
+          ))}
+        </ul>
+        {o.features.some((f) => !f.enabled) && <p class="hint">Pages marked Off are turned off by CiteXL for your organisation. Contact us to turn one on.</p>}
+      </div>
+
+      <div class="panel">
+        <h3>Roles and permissions</h3>
+        <div class="table-wrap">
+          <table class="data og-roles">
+            <thead><tr><th>Role</th><th class="num">People</th><th>What it is for</th></tr></thead>
+            <tbody>{r.roles.map((x) => <tr><td>{ROLE[x.role]}</td><td class="num">{x.members}</td><td>{x.summary}</td></tr>)}</tbody>
+          </table>
+        </div>
+        <div class="table-wrap og-matrix">
+          <table class="data">
+            <thead><tr><th>Permission</th>{r.roles.map((x) => <th class="og-c">{ROLE[x.role]}</th>)}</tr></thead>
+            <tbody>
+              {r.permissions.map((p) => (
+                <tr><td>{p.label}</td>{r.roles.map((x) => <td class="og-c">{p.roles.includes(x.role) ? <span class="og-yes" aria-label="Allowed">&#10003;</span> : <span class="og-no" aria-label="Not allowed">&ndash;</span>}</td>)}</tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p class="hint">Change roles on the <a href="/app/team">Team</a> page. Project access (who can open which website) is set per person there and on each project.</p>
+      </div>
+    </>
+  )}
+</AppShell>
+
+<style>
+  .og-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px 20px; align-items: start; max-width: 780px; }
+  .og-form > button, .og-form > .actions, .og-form > p { grid-column: 1 / -1; } .og-form > button { justify-self: start; width: auto; padding-left: 22px; padding-right: 22px; }
+  .og-form input[disabled] { background: var(--surface-2); color: var(--text-2); }
+  .og-lead { margin: 0 0 12px; color: var(--text-2); max-width: 64ch; }
+  .og-meter { height: 12px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
+  .og-meter i { display: block; height: 100%; background: #1c4fd8; border-radius: 4px; }
+  .og-meter i.over { background: var(--fail); }
+  .og-meter-text { margin: 8px 0 16px; font-size: 13.5px; color: var(--text-2); }
+  .og-h4 { margin: 22px 0 6px; font-size: 14px; }
+  .og-svc input { width: 130px; text-align: right; }
+  .og-actions { margin-top: 12px; }
+  .og-inline { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
+  .og-inline input { width: 160px; }
+  .og-list { list-style: none; margin: 0 0 8px; padding: 0; }
+  .og-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--line-2); }
+  .og-list li:last-child { border-bottom: 0; }
+  .og-list b { display: block; font-size: 14px; }
+  .og-matrix { margin-top: 18px; }
+  .og-roles td:first-child { white-space: nowrap; }
+  .og-c { text-align: center !important; width: 90px; }
+  .og-use { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .og-yes { color: var(--pass-ink); font-weight: 700; }
+  .og-no { color: var(--text-3); }
+  .og-yes { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: #e6f4e6; color: #157a15; font-size: 12px; font-weight: 700; }
+  .og-no { color: var(--text-3, #9aa3b5); }
+  .og-roles td:first-child { font-weight: 600; }
+</style>

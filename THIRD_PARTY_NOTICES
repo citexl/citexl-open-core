@@ -1,0 +1,4 @@
+# Third-party notices (CiteXL Open Core)
+
+This open-core distribution excludes the `vendor/marketingskills` and `vendor/claude-ads` submodules used in CiteXL Cloud.
+See `NOTICE` and `docs/THIRD_PARTY.md` for product design attributions (Limelit Open, OpenSEO) and `app/src/components/ui/Icons.astro` for Lucide (ISC) icon notices.

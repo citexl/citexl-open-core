@@ -1,0 +1,102 @@
+---
+/**
+ * Popover: a small explanation that opens from an icon, a term or a piece of text.
+ *
+ * Two variants, picked by the props you pass.
+ *
+ *   1. Tooltip (one line, no links). Pass `text`.
+ *        <Popover text="Pages the crawler could not reach." label="About blocked pages" />
+ *
+ *   2. Card (a title, a couple of lines, an optional link). Pass `title` and/or `body`.
+ *        <Popover title="How priority is set"
+ *                 body="Each fix is ranked by how much it should help. Start with High."
+ *                 href="/docs/priority" linkLabel="Read more" />
+ *
+ * What the trigger looks like:
+ *   - No slot: a small info icon button. Give it `label` so a screen reader hears
+ *     what it explains ("About priority"); it falls back to the title or
+ *     "More information".
+ *   - Slot + `inline`: the slot text becomes a dotted-underline term inside a sentence.
+ *       Each item has a <Popover inline text="...">priority</Popover>.
+ *   - Slot, no `inline`: the slot is wrapped as-is, for text you want to explain on
+ *     hover (a truncated title) or a control that is disabled. Disabled controls
+ *     do not receive pointer or focus events, so the wrapper takes them instead.
+ *       <Popover as="span" text="Publishing needs the site-repo connection."><button disabled>Publish</button></Popover>
+ *     Use `as="span"` whenever the slot holds a button or a link; the default
+ *     trigger is itself a <button>, and buttons cannot nest.
+ *
+ * Other props: `side` ("top" | "bottom") sets the preferred side. The panel flips
+ * on its own when there is no room, and slides sideways to stay inside the window.
+ *
+ * Behaviour (script in scripts/ui.js, one delegated listener for the whole page):
+ *   - Opens on hover after a short delay, on keyboard focus, and on tap or click.
+ *     Once one popover has been open, the next hover opens at once with no motion.
+ *   - Closes on Escape, on moving away, on blur and on a click outside. It never
+ *     closes on a timer. A click pins it open; click again to close.
+ *   - The panel is position:fixed, so overflow:hidden on a card or table does not
+ *     clip it. Do not put a popover inside an element that has a CSS transform or
+ *     filter: those turn fixed positioning into positioning relative to that element.
+ *   - Tooltip: role="tooltip" + aria-describedby on the trigger.
+ *     Card: aria-expanded + aria-controls on the trigger, role="group" on the panel.
+ *   - Animation is 120 ms opacity and scale, from the arrow side. It is removed
+ *     under prefers-reduced-motion. Colours follow the light and dark tokens.
+ *
+ * Do not put a popover inside <summary> or inside a <button> or <a>.
+ */
+interface Props {
+  /** One-line explanation: renders the tooltip variant. */
+  text?: string;
+  /** Card variant heading. */
+  title?: string;
+  /** Card variant body, one or two short sentences. */
+  body?: string;
+  /** Optional link at the bottom of a card. */
+  href?: string;
+  linkLabel?: string;
+  /** Accessible name for the trigger. Default: the title, or "More information". */
+  label?: string;
+  side?: "top" | "bottom";
+  /** With a slot: render the slot as an underlined term in running text. */
+  inline?: boolean;
+  /** Trigger element. Use "span" when the slot contains a button or link. */
+  as?: "button" | "span";
+  class?: string;
+}
+
+const { text, title, body, href, linkLabel = "Learn more", label, side, inline = false, as = "button", class: extra } = Astro.props;
+
+const rich = Boolean(title || body || href);
+const hasSlot = Astro.slots.has("default");
+const id = "pop-" + Math.random().toString(36).slice(2, 9);
+const Tag = as;
+const kind = hasSlot ? (inline ? "pop-term" : "pop-wrap") : "pop-icon";
+const name = label ?? (hasSlot ? undefined : title || "More information");
+const preferred = side ?? (rich ? "bottom" : "top");
+---
+
+<span class:list={["pop", rich ? "pop-rich" : "pop-tip", extra]} data-side={preferred}>
+  <Tag
+    class={`pop-trigger ${kind}`}
+    type={as === "button" ? "button" : undefined}
+    tabindex={as === "span" ? 0 : undefined}
+    role={as === "span" && rich ? "button" : undefined}
+    data-pop-trigger
+    aria-label={name}
+    aria-describedby={rich ? undefined : id}
+    aria-expanded={rich ? "false" : undefined}
+    aria-controls={rich ? id : undefined}
+  >
+    {hasSlot ? <slot /> : <svg class="info" aria-hidden="true"><use href="#i-info" /></svg>}
+  </Tag>
+  {
+    rich ? (
+      <span class="pop-panel" id={id} role="group" aria-labelledby={title ? `${id}-t` : undefined}>
+        {title && <span class="pop-title" id={`${id}-t`}>{title}</span>}
+        {body && <span class="pop-body">{body}</span>}
+        {href && <a class="pop-link" href={href}>{linkLabel}</a>}
+      </span>
+    ) : (
+      <span class="pop-panel" id={id} role="tooltip">{text}</span>
+    )
+  }
+</span>

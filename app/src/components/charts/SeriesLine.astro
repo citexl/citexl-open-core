@@ -1,0 +1,14 @@
+---
+/**
+ * SeriesLine: one or more series as lines over time, with the null gap rule (a null breaks the line, it is never
+ * joined across and never drawn as 0). Props and data are those of SeriesChart: see the header there.
+ *
+ * Example
+ *   <SeriesLine title="SEO score" unit="" bands x={["2026-09-01","2026-10-01"]}
+ *               series={[{ id: "seo", name: "SEO score", values: [61, 68] }]} />
+ */
+import SeriesChart from "./SeriesChart.astro";
+const props = Astro.props;
+---
+
+<SeriesChart {...props} area={false} />

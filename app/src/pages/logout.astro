@@ -1,0 +1,13 @@
+---
+export const prerender = false;
+import { backend, cookieOf } from "../lib/backend.js";
+
+const { setCookie } = await backend.post("/api/auth/logout", {}, cookieOf(Astro.request)).catch(() => ({}));
+// ?next= lets an invitation page sign someone out and bring them back (same-site paths only).
+const next = Astro.url.searchParams.get("next") || "";
+const location = next.startsWith("/") && !next.startsWith("//") ? next : "/";
+return new Response(null, {
+  status: 302,
+  headers: { Location: location, ...(setCookie ? { "Set-Cookie": setCookie } : {}) },
+});
+---

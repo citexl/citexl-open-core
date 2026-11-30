@@ -1,0 +1,59 @@
+---
+/**
+ * Sparkline: a small inline trend for a table cell or beside a number. Shape only: no axes, thin stroke, a dot on
+ * the latest reading. The null gap rule applies (a null breaks the line, it is never joined or drawn as 0).
+ *
+ * Props
+ *   values   (number | null)[]   readings, oldest first
+ *   width    number = 96
+ *   height   number = 28
+ *   tone     "accent" | "good" | "warn" | "bad" | "muted" = "accent"
+ *   label    string              what the trend is, for assistive technology ("Visibility, last 12 runs")
+ *   unit     "%" | "" = ""       how the first and last readings are spoken in the accessible label
+ *   min, max number?             fix the vertical range (for example 0 and 100) so several sparklines compare
+ *
+ * States: no readings shows "n/a"; one reading shows a single dot (a trend needs two).
+ *
+ * Example
+ *   <Sparkline values={[12, 18, null, 25, 31]} label="Visibility" unit="%" />
+ */
+import "./chart.css";
+import { isNum, splitRuns, linePath, fmtPct, fmtInt } from "./chart-utils.js";
+
+interface Props {
+  values: (number | null)[];
+  width?: number;
+  height?: number;
+  tone?: "accent" | "good" | "warn" | "bad" | "muted";
+  label?: string;
+  unit?: "%" | "";
+  min?: number;
+  max?: number;
+}
+const { values = [], width = 96, height = 28, tone = "accent", label = "Trend", unit = "", min, max } = Astro.props;
+
+const pts = values.filter(isNum) as number[];
+const lo = isNum(min) ? (min as number) : Math.min(...pts);
+const hi = isNum(max) ? (max as number) : Math.max(...pts);
+const span = hi - lo || 1;
+const pad = 3;
+const xOf = (i: number) => (values.length <= 1 ? width / 2 : pad + (i / (values.length - 1)) * (width - pad * 2));
+const yOf = (v: number) => (hi === lo ? height / 2 : height - pad - ((v - lo) / span) * (height - pad * 2));
+const runs = splitRuns(values);
+const lastRun = runs.length ? runs[runs.length - 1] : null;
+const last = lastRun ? lastRun[lastRun.length - 1] : null;
+const fmt = (v: number) => (unit === "%" ? fmtPct(v) : fmtInt(v));
+const aria = pts.length >= 2 ? `${label}: from ${fmt(pts[0])} to ${fmt(pts[pts.length - 1])} over ${pts.length} readings.` : pts.length === 1 ? `${label}: one reading, ${fmt(pts[0])}.` : `${label}: no readings.`;
+---
+
+<span class="ck ck-bare">
+  {pts.length === 0 ? (
+    <span class="ck-spark-empty" role="img" aria-label={aria}>n/a</span>
+  ) : (
+    <svg class={`ck-svg ck-spark ck-tone-${tone}`} width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={aria}>
+      <title>{aria}</title>
+      {runs.map((r) => r.length > 1 ? <path class="ck-line" d={linePath(r, xOf, yOf)} /> : <circle class="ck-dot" cx={xOf(r[0].i)} cy={yOf(r[0].v)} r="2" />)}
+      {last && <circle class="ck-dot" cx={xOf(last.i)} cy={yOf(last.v)} r="2.6" />}
+    </svg>
+  )}
+</span>

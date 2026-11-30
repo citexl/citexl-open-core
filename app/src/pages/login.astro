@@ -1,0 +1,80 @@
+---
+export const prerender = false;
+import AuthLayout from "../layouts/AuthLayout.astro";
+import ProviderButtons from "../components/ProviderButtons.astro";
+import { authErrorText } from "../lib/auth-errors.js";
+import { backend } from "../lib/backend.js";
+
+// Only allow same-site redirects, so ?next= can't be used to bounce someone off-site.
+function safeNextOf(raw) {
+  return raw && raw.startsWith("/") && !raw.startsWith("//") ? raw : "/app";
+}
+const nextParam = Astro.url.searchParams.get("next");
+const safeNext = safeNextOf(nextParam);
+
+if (Astro.locals.user) return Astro.redirect(safeNext);
+
+let error = authErrorText(Astro.url.searchParams.get("error"));
+let email = "";
+let challenge = "";
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  email = String(form.get("email") || "");
+  // The hidden field is the source of truth on POST — a query string isn't
+  // guaranteed to survive a form submit the same way across browsers.
+  const postNext = safeNextOf(String(form.get("next") || ""));
+  const code = String(form.get("code") || "");
+  const posted = String(form.get("challenge") || "");
+  const { ok, data, setCookie } = posted
+    ? await backend.post("/api/auth/login/mfa", { challenge: posted, code })
+    : await backend.post("/api/auth/login", { email, password: String(form.get("password") || "") });
+  if (!ok) {
+    error = data.error || "Something went wrong.";
+    if (posted && /took too long/.test(error) === false) challenge = posted; // wrong code: ask again
+  } else if (data.mfa_required) {
+    challenge = data.challenge;
+  } else {
+    // The backend issues the session; forwarding its Set-Cookie verbatim is
+    // what makes the browser hold it against THIS app's own origin — the
+    // browser never talks to the backend directly.
+    return new Response(null, {
+      status: 302,
+      headers: { Location: postNext, ...(setCookie ? { "Set-Cookie": setCookie } : {}) },
+    });
+  }
+}
+---
+{challenge ? (
+<AuthLayout title="Enter your code — CiteXL" heading="Enter your code" sub="Open your authenticator app and type the 6-digit code for CiteXL. You can also use a recovery code.">
+  {error && <div class="notice err" role="alert"><p>{error}</p></div>}
+  <form method="POST" class="au-form">
+    <input type="hidden" name="next" value={safeNext} />
+    <input type="hidden" name="challenge" value={challenge} />
+    <div class="fld"><label for="code">Code</label><input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" required autofocus /></div>
+    <button class="btn" type="submit">Verify and sign in</button>
+  </form>
+  <p class="au-alt" slot="below"><a href="/login">Start again</a></p>
+</AuthLayout>
+) : (
+<AuthLayout title="Sign in — CiteXL" heading="Sign in" sub="Pick up where you left off.">
+  {error && <div class="notice err" role="alert"><p>{error}</p></div>}
+  <ProviderButtons next={safeNext} />
+  <form method="POST" class="au-form">
+    <input type="hidden" name="next" value={safeNext} />
+    <div class="fld">
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" value={email} autocomplete="email" required />
+    </div>
+    <div class="fld">
+      <div class="au-row"><label for="password">Password</label><a href="/forgot-password">Forgot password?</a></div>
+      <input id="password" name="password" type="password" autocomplete="current-password" required />
+    </div>
+    <button class="btn" type="submit">Sign in</button>
+  </form>
+  <p class="au-alt" slot="below">
+    No account yet? <a href={`/signup${nextParam ? `?next=${encodeURIComponent(safeNext)}` : ""}`}>Create one</a>
+  </p>
+</AuthLayout>
+)}
+

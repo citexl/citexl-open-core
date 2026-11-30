@@ -1,0 +1,46 @@
+---
+/**
+ * IssuesOverTime: how many issues each audit found, split into errors, warnings and notices, one column per audit.
+ * Falling columns are the goal. Hover or focus a column for the exact counts and the total.
+ *
+ * Data
+ *   points  { date: "YYYY-MM-DD", error: number | null, warning: number | null, notice: number | null, pages?: number }[]
+ *           oldest first. pages = pages crawled in that audit (the latest one is shown as the n chip).
+ * Props
+ *   title, description
+ *
+ * States: no audits is the empty state; a single audit shows one column (a trend needs two, the note says so).
+ *
+ * Example
+ *   <IssuesOverTime points={[{ date: "2026-10-01", error: 12, warning: 40, notice: 90, pages: 184 }]} />
+ */
+import StackedColumns from "./StackedColumns.astro";
+
+interface P { date: string; error: number | null; warning: number | null; notice: number | null; pages?: number }
+interface Props { points: P[]; title?: string; description?: string }
+
+const {
+  points = [],
+  title = "Issues over time",
+  description = "Issues found in each audit. Errors need fixing first; warnings and notices follow.",
+} = Astro.props;
+
+const latest = points.length ? points[points.length - 1] : undefined;
+---
+
+<StackedColumns
+  title={title}
+  description={description}
+  x={points.map((p) => p.date)}
+  stacks={[
+    { id: "error", name: "Errors", tone: "bad", values: points.map((p) => p.error) },
+    { id: "warning", name: "Warnings", tone: "warn", values: points.map((p) => p.warning) },
+    { id: "notice", name: "Notices", tone: "muted", values: points.map((p) => p.notice) },
+  ]}
+  n={latest && typeof latest.pages === "number" ? latest.pages : null}
+  nLabel="pages crawled in the latest audit"
+  thinBelow={0}
+  zeroMarker
+  emptyTitle="No audits yet"
+  emptyHint="Run a site audit and its issue counts start this chart."
+/>

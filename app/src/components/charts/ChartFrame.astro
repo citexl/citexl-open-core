@@ -1,0 +1,125 @@
+---
+/**
+ * ChartFrame: the card every chart in the kit sits in. It owns the title, the one-line description, the sample
+ * size chip, the thin-data note, the empty state, the "show data as a table" fallback and the hover card. Charts
+ * pass their own SVG or HTML as the default slot.
+ *
+ * Props
+ *   title        string                  card heading
+ *   description  string?                 one plain sentence: what the chart shows and how to read it
+ *   n            number | null?          sample size behind the numbers (answers, pages, prompts). 0 means empty.
+ *   nLabel       string?  "answers"      what n counts, shown as "n = 236 answers"
+ *   thinBelow    number?  20             under this many the chart says "n under 20" and explains
+ *   thinNote     string?                 override the default thin-data sentence
+ *   empty        boolean?                true shows the empty state instead of the chart (n === 0 does too)
+ *   emptyTitle / emptyHint  string?      what is missing, and what to do about it
+ *   headingTag   "h2" | "h3" | "h4"?     default h3
+ *   kind         string?                 data-ck value; "matrix" turns on matrix-select events
+ *   class        string?
+ * Slots: default (the chart), legend, table (accessible data fallback; put a <table> in it), actions, foot.
+ *
+ * Example
+ *   <ChartFrame title="Share of voice" n={236} nLabel="answers" description="...">
+ *     <svg role="img" aria-label="..."> ... </svg>
+ *     <table slot="table"> ... </table>
+ *   </ChartFrame>
+ */
+import "./chart.css";
+import Popover from "../Popover.astro";
+
+interface Props {
+  title: string;
+  description?: string;
+  info?: string;
+  n?: number | null;
+  nLabel?: string;
+  thinBelow?: number;
+  thinNote?: string;
+  empty?: boolean;
+  emptyTitle?: string;
+  emptyHint?: string;
+  headingTag?: "h2" | "h3" | "h4";
+  kind?: string;
+  class?: string;
+}
+
+const {
+  title,
+  description,
+  info = null,
+  n = null,
+  nLabel = "answers",
+  thinBelow = 20,
+  thinNote,
+  empty = false,
+  emptyTitle = "Nothing measured yet",
+  emptyHint = "Run a check and the numbers will appear here.",
+  headingTag = "h3",
+  kind = "chart",
+  class: extra = "",
+} = Astro.props;
+
+const Heading = headingTag;
+const hasN = typeof n === "number" && Number.isFinite(n);
+const isEmpty = empty || (hasN && n === 0);
+const isThin = !isEmpty && hasN && (n as number) > 0 && (n as number) < thinBelow;
+const thinText =
+  thinNote ??
+  `Only ${n} ${nLabel} so far. Read this as a hint, not a trend: one more answer can move it a lot.`;
+const hasTable = Astro.slots.has("table");
+const hasLegend = Astro.slots.has("legend");
+const hasActions = Astro.slots.has("actions");
+const hasFoot = Astro.slots.has("foot");
+---
+
+<figure class:list={["ck", extra]} data-ck={kind}>
+  <header class="ck-head">
+    <div class="ck-head-text">
+      <Heading class="ck-title">{title}{info && <Popover text={info} label={`About ${title}`} />}</Heading>
+      {description && <p class="ck-desc">{description}</p>}
+    </div>
+    {(hasN || hasActions) && (
+      <div class="ck-head-meta">
+        {hasN && !isEmpty && (
+          <span class={`ck-chip${isThin ? " ck-chip-warn" : ""}`}>
+            {isThin && (
+              <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.2 11.2 10.4H.8L6 1.2Zm0 3.4v2.8m0 1.3v.1" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            )}
+            n = {n!.toLocaleString("en-US")} {nLabel}{isThin ? `, under ${thinBelow}` : ""}
+          </span>
+        )}
+        {hasActions && <slot name="actions" />}
+      </div>
+    )}
+  </header>
+
+  {isThin && <p class="ck-note" role="note">{thinText}</p>}
+
+  {isEmpty ? (
+    <div class="ck-empty">
+      <strong>{emptyTitle}</strong>
+      <span>{emptyHint}</span>
+    </div>
+  ) : (
+    <div class="ck-body">
+      <slot />
+    </div>
+  )}
+
+  {!isEmpty && hasLegend && <slot name="legend" />}
+
+  {!isEmpty && hasTable && (
+    <details class="ck-data">
+      <summary>Show the data as a table</summary>
+      <div class="ck-data-scroll"><slot name="table" /></div>
+    </details>
+  )}
+
+  {hasFoot && <figcaption class="ck-foot"><slot name="foot" /></figcaption>}
+
+  <div class="ck-tip"></div>
+</figure>
+
+<script>
+  import "./chart-client.js";
+</script>

@@ -1,0 +1,70 @@
+---
+export const prerender = false;
+import AppShell from "../../layouts/AppShell.astro";
+import { backend, cookieOf } from "../../lib/backend.js";
+
+/* Projects (open-core): the websites of this organisation, and a form to add one. A project is a website you can crawl; open it to run
+   the crawler and read the pages it found. The same things are available through the REST API and the MCP server. */
+const user = Astro.locals.user;
+const cookie = cookieOf(Astro.request);
+const canCreate = (user.org_role || "owner") !== "viewer"; // a viewer can look but not add anything
+let error = "";
+const msgOf = (r) => (typeof r.data?.error === "string" ? r.data.error : r.data?.error?.message) || "Something went wrong.";
+
+if (Astro.request.method === "POST" && canCreate) {
+  const form = await Astro.request.formData();
+  const created = await backend.post("/api/projects", { url: String(form.get("url") || ""), name: String(form.get("name") || "").trim() }, cookie);
+  if (!created.ok) error = msgOf(created);
+  else return Astro.redirect(`/app/projects/${created.data.project.id}${created.data.existed ? "?existed=1" : ""}`);
+}
+
+const res = await backend.get("/api/projects", cookie);
+if (res.status === 401) return Astro.redirect("/login?next=/app");
+const projects = res.ok ? res.data.projects || [] : [];
+const added = (t) => new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+---
+
+<AppShell title="Projects — CiteXL" active="projects" user={user}>
+  <div class="page-head">
+    <h1>Projects</h1>
+    <p>Each project is a website. Open one to crawl it and see the pages the crawler found.</p>
+  </div>
+
+  {error && <div class="notice err" role="alert"><p>{error}</p></div>}
+
+  {!res.ok ? <div class="panel"><p>Projects could not be loaded. Try again in a moment.</p></div> : projects.length === 0 ? (
+    <div class="panel"><p>No websites yet. Add the first one below.</p></div>
+  ) : (
+    <div class="panel">
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr><th>Website</th><th>Address</th><th class="num">Added</th><th></th></tr></thead>
+          <tbody>
+            {projects.map((p) => (
+              <tr>
+                <td><b>{p.name}</b></td>
+                <td>{p.url}</td>
+                <td class="num">{added(p.created_at)}</td>
+                <td class="num"><a class="btn btn-secondary btn-sm" href={`/app/projects/${p.id}`}>Open</a></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )}
+
+  {!canCreate && <div class="notice info"><p>You have view-only access: you can look but not add or change anything.</p></div>}
+
+  {canCreate && (
+    <section class="panel" id="add-site">
+      <h2>Add a website</h2>
+      <p>Enter the address of a public website.</p>
+      <form method="POST" style="display:grid;gap:12px;max-width:460px">
+        <div class="fld"><label for="pj-url">Website address</label><input id="pj-url" name="url" type="text" placeholder="yourcompany.com" required /></div>
+        <div class="fld"><label for="pj-name">Name <em>(optional)</em></label><input id="pj-name" name="name" type="text" placeholder="Company site" /></div>
+        <div><button class="btn" type="submit">Add project</button></div>
+      </form>
+    </section>
+  )}
+</AppShell>

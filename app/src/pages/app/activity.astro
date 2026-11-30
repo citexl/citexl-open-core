@@ -1,0 +1,140 @@
+---
+export const prerender = false;
+import AppShell from "../../layouts/AppShell.astro";
+import { backend, cookieOf } from "../../lib/backend.js";
+
+/* Activity: what is running or waiting across the websites this person can see, and what finished or stopped recently, each with a
+   View button to the page that shows the result. Members see only the websites shared with them. */
+const user = Astro.locals.user;
+const cookie = cookieOf(Astro.request);
+const orgRole = user.org_role || "owner";
+const canAct = orgRole !== "viewer"; // a viewer can look but not stop anything
+const mayManage = user.role === "admin" || ["owner", "admin"].includes(orgRole);
+let notice = "";
+let error = "";
+const msgOf = (r) => (typeof r.data?.error === "string" ? r.data.error : r.data?.error?.message) || "Something went wrong.";
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  if (String(form.get("action") || "") === "stop") {
+    const r = await backend.post(`/api/v1/jobs/${String(form.get("id") || "")}/cancel`, {}, cookie);
+    if (r.ok) notice = r.data?.cancelled === false ? "It had already finished." : "Stopped. Nothing more is spent on it."; else error = msgOf(r);
+  }
+}
+
+const res = await backend.get("/api/v1/activity?limit=30", cookie);
+if (res.status === 401) return Astro.redirect("/login?next=/app/activity");
+const a = res.ok ? res.data : null;
+const busy = a ? a.active.length : 0;
+const ago = (t) => {
+  if (!t) return "";
+  const s = Math.max(0, Math.round((Date.now() - new Date(t).getTime()) / 1000));
+  return s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
+};
+const took = (s) => (s == null ? "" : s < 60 ? `${s}s` : `${Math.round(s / 60)} min`);
+const STATUS = { queued: ["Waiting", "badge"], running: ["Running", "badge pass"], succeeded: ["Done", "badge pass"], failed: ["Failed", "badge fail"], parked: ["Paused", "badge warn"], cancelled: ["Stopped", "badge"], not_configured: ["Not set up", "badge"] };
+---
+
+<AppShell title="Activity — CiteXL" active="activity" user={user}>
+  <div class="page-head">
+    <h1>Activity</h1>
+    <p>What is running or waiting across your websites, and what finished recently. Use View to open the result.</p>
+  </div>
+
+  {error && <div class="notice err" role="alert"><p>{error}</p></div>}
+  {notice && <div class="notice ok" role="status"><p>{notice}</p></div>}
+
+  {!a ? <div class="panel"><p>Activity could not be loaded. Try again in a moment.</p></div> : (
+    <>
+      {a.spend && (
+        <div class="ac-tiles">
+          <div class="ac-tile"><span>Running now</span><b>{a.running}</b><small>{a.queued} waiting</small></div>
+          <div class="ac-tile"><span>Runs this month</span><b>{a.spend.runs}</b><small>audits, checks and runs</small></div>
+          <div class="ac-tile"><span>Spent this month</span><b>{"$" + a.spend.spent_usd.toFixed(2)}</b><small>of a {"$" + a.spend.cap_usd.toFixed(2)} cap · <a href="/app/billing">Billing</a></small></div>
+        </div>
+      )}
+      {a.spend && a.spend.by_kind.length > 0 && (
+        <p class="ac-kinds"><span>Where it went:</span> {a.spend.by_kind.map((k) => <span class="ac-kind">{k.label} <b>{k.runs}</b>{k.usd > 0 ? " · $" + k.usd.toFixed(2) : ""}</span>)}</p>
+      )}
+
+      <div class="panel">
+        <div class="ac-head">
+          <h3>Running and waiting <span class="count">{a.active.length}</span></h3>
+          <span class="ac-sub">{busy > 0 ? `${a.running} running, ${a.queued} waiting. This page refreshes every few seconds.` : "Nothing is running right now."}</span>
+        </div>
+        {a.active.length === 0 ? <p class="ac-sub">When you run an audit, a rank check or an AI answers check, it shows up here while it works.</p> : (
+          <ul class="ac-list">
+            {a.active.map((j) => (
+              <li>
+                <div>
+                  <b>{j.label}</b>
+                  <span class="ac-sub">{j.project_name || "Organisation"} · {j.status === "running" ? `started ${ago(j.started_at)}` : `queued ${ago(j.created_at)}`}{j.stuck ? " · running for hours, it may be stuck" : ""}</span>
+                </div>
+                <div class="ac-act">
+                  <span class={STATUS[j.status]?.[1] || "badge"}>{STATUS[j.status]?.[0] || j.status}</span>
+                  {j.href && <a class="btn btn-secondary btn-sm" href={j.href}>View {j.view}</a>}
+                  {canAct && <form method="POST"><input type="hidden" name="action" value="stop" /><input type="hidden" name="id" value={j.id} /><button class="btn btn-quiet btn-sm" type="submit">Stop</button></form>}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div class="panel">
+        <h3>Recent runs <span class="count">{a.recent.length}</span></h3>
+        {a.recent.length === 0 ? <p class="ac-sub">Nothing has run yet.</p> : (
+          <div class="table-wrap">
+            <table class="data">
+              <thead><tr><th>What</th><th>Website</th><th>Result</th><th class="num">When</th>{mayManage && <th class="num">Cost</th>}<th></th></tr></thead>
+              <tbody>
+                {a.recent.map((j) => (
+                  <tr>
+                    <td>{j.label}{j.note && <div class="ac-sub">{j.note}</div>}</td>
+                    <td>{j.project_name || "-"}</td>
+                    <td><span class={STATUS[j.status]?.[1] || "badge"}>{STATUS[j.status]?.[0] || j.status}</span>{j.seconds != null && j.status === "succeeded" && <span class="ac-sub ac-inline"> {took(j.seconds)}</span>}</td>
+                    <td class="num">{ago(j.ended_at || j.created_at)}</td>
+                    {mayManage && <td class="num">{j.cost_usd ? `$${j.cost_usd.toFixed(2)}` : "-"}</td>}
+                    <td class="num">{j.href && <a class="btn btn-secondary btn-sm" href={j.href}>View {j.view}</a>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </>
+  )}
+</AppShell>
+
+<script define:vars={{ busy }}>
+  /* While something runs, refresh now and then so the list stays true. Not while the tab is hidden. */
+  if (busy > 0) {
+    setTimeout(function tick() {
+      if (document.hidden) { setTimeout(tick, 5000); return; }
+      location.reload();
+    }, 8000);
+  }
+</script>
+
+<style>
+  .ac-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .ac-tile { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg, 12px); padding: 14px 16px; display: grid; gap: 2px; }
+  .ac-tile span { font-size: 12.5px; color: var(--text-3); }
+  .ac-tile b { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .ac-tile small { font-size: 12.5px; color: var(--text-3); }
+  .ac-kinds { margin: 0 0 16px; font-size: 13.5px; color: var(--text-2); display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; }
+  .ac-kinds > span:first-child { color: var(--text-3); }
+  .ac-kind b { font-weight: 600; color: var(--text); }
+  .ac-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .ac-head h3 { margin: 0 0 4px; }
+  .ac-sub { display: block; color: var(--text-3); font-size: 13px; }
+  .ac-head .ac-sub { display: inline; }
+  .ac-list { list-style: none; margin: 10px 0 0; padding: 0; }
+  .ac-list li { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 12px 0; border-top: 1px solid var(--line-2); flex-wrap: wrap; }
+  .ac-list b { display: block; font-size: 14px; }
+  .ac-act { display: flex; align-items: center; gap: 10px; }
+  .ac-act form { margin: 0; }
+  td .ac-sub { display: block; margin-top: 2px; }
+  td .ac-inline { display: inline; }
+</style>

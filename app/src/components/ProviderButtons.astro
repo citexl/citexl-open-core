@@ -1,0 +1,49 @@
+---
+/* "Continue with Google / Microsoft". Only providers that are set up on the server are shown; with none, this renders nothing and the
+   page is just email and password. The link goes through the app's own address, so the session cookie is set for it. */
+import { backend, cookieOf } from "../lib/backend.js";
+
+interface Props {
+  /** Same-site path to open after signing in. */
+  next?: string;
+  /** An invitation token: the person joins that organisation when they sign in. */
+  invite?: string;
+  /** Wording of the buttons: "Continue" (default) or "Connect" on the profile page. */
+  verb?: string;
+  /** Connect to the signed-in account instead of signing in. */
+  link?: boolean;
+  /** Draw a divider and "or" underneath (above a password form). */
+  divider?: boolean;
+}
+const { next = "/app", invite, verb = "Continue", link = false, divider = true } = Astro.props;
+
+let providers: { id: string; label: string }[] = [];
+try {
+  const res = await backend.get("/api/auth/providers", cookieOf(Astro.request));
+  if (res.ok) providers = res.data.providers || [];
+} catch { /* no buttons */ }
+
+const q = (id: string) => {
+  const p = new URLSearchParams();
+  if (next) p.set("next", next);
+  if (invite) p.set("invite", invite);
+  if (link) p.set("link", "1");
+  return `/api/auth/${id}/start?${p.toString()}`;
+};
+---
+
+{providers.length > 0 && (
+  <div class="au-sso">
+    {providers.map((p) => (
+      <a class="btn btn-secondary au-sso-btn" href={q(p.id)}>
+        {p.id === "google" ? (
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5a5.6 5.6 0 0 1-2.4 3.7v3h3.9c2.3-2.1 3.5-5.2 3.5-8.9Z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.100 0-5.800-2.100-6.700-5H1.300v3.100A12 12 0 0 0 12 24Z"/><path fill="#FBBC05" d="M5.300 14.300a7.200 7.200 0 0 1 0-4.600V6.600H1.300a12 12 0 0 0 0 10.800l4-3.100Z"/><path fill="#EA4335" d="M12 4.800c1.800 0 3.300.6 4.600 1.800l3.400-3.400A12 12 0 0 0 1.300 6.600l4 3.100c.9-2.800 3.600-4.900 6.700-4.900Z"/></svg>
+        ) : (
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#F25022" d="M1 1h10v10H1z"/><path fill="#7FBA00" d="M13 1h10v10H13z"/><path fill="#00A4EF" d="M1 13h10v10H1z"/><path fill="#FFB900" d="M13 13h10v10H13z"/></svg>
+        )}
+        {verb} with {p.label}
+      </a>
+    ))}
+    {divider && <p class="au-or"><span>or use your email</span></p>}
+  </div>
+)}

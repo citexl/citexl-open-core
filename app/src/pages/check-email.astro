@@ -1,0 +1,27 @@
+---
+export const prerender = false;
+import AuthLayout from "../layouts/AuthLayout.astro";
+import { backend } from "../lib/backend.js";
+
+/* Shown right after the sign-up form. The email holds the link that confirms the address and sets the password. */
+const email = (Astro.url.searchParams.get("email") || "").trim();
+const rawNext = Astro.url.searchParams.get("next") || "";
+const next = rawNext.startsWith("/") && !rawNext.startsWith("//") ? rawNext : "";
+if (Astro.locals.user) return Astro.redirect(next || "/app");
+if (!email) return Astro.redirect("/signup");
+
+let notice = "";
+if (Astro.request.method === "POST") {
+  await backend.post("/api/auth/resend-signup", { email, next });
+  notice = "If that address has an unfinished sign-up, a new link is on its way. It can take a minute.";
+}
+---
+
+<AuthLayout title="Check your email — CiteXL" heading="Check your email" sub={`We sent a link to ${email}. Open it to confirm your address and set your password.`}>
+  {notice && <div class="notice ok" role="status"><p>{notice}</p></div>}
+  <div class="notice info"><p>The link works once and expires in 48 hours. If you do not see it, look in spam, then send it again.</p></div>
+  <form method="POST" class="au-form">
+    <button class="btn btn-secondary" type="submit">Send the link again</button>
+  </form>
+  <p class="au-alt" slot="below"><a href={`/signup${next ? `?next=${encodeURIComponent(next)}` : ""}`}>Use a different address</a></p>
+</AuthLayout>

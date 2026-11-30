@@ -1,0 +1,12 @@
+---
+export const prerender = false;
+import AuthLayout from "../layouts/AuthLayout.astro";
+Astro.response.status = 500;
+---
+<AuthLayout title="Something went wrong — CiteXL" heading="This page could not be shown" sub="Something failed while building it. Nothing was lost.">
+  <p class="au-note">Try again in a moment. If it keeps happening, go back to your projects and open the page from there.</p>
+  <div class="au-actions">
+    <a class="btn" href="javascript:location.reload()">Try again</a>
+    <a class="btn btn-secondary" href="/app">Back to projects</a>
+  </div>
+</AuthLayout>

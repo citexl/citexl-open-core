@@ -1,0 +1,40 @@
+---
+/**
+ * TimeAxes: the grid, the y labels and the x labels shared by the time charts. Renders SVG children, so use it
+ * inside an <svg>. All coordinates are in the parent viewBox.
+ *
+ * Props
+ *   left, right   number                    x of the plot edges
+ *   baseline      number                    y of the x axis
+ *   yTicks        { y: number, label: string }[]
+ *   xTicks        { x: number, label: string }[]
+ */
+interface Props {
+  left: number;
+  right: number;
+  baseline: number;
+  yTicks: { y: number; label: string }[];
+  xTicks: { x: number; label: string }[];
+}
+const { left, right, baseline, yTicks, xTicks } = Astro.props;
+---
+
+<g aria-hidden="true">
+  {yTicks.map((t) => (
+    <>
+      <line class={t.y === baseline ? "ck-axis" : "ck-grid"} x1={left} x2={right} y1={t.y} y2={t.y} />
+      <text x={left - 7} y={t.y} text-anchor="end" dominant-baseline="central">{t.label}</text>
+    </>
+  ))}
+  {xTicks.map((t) => (
+    <>
+      <line class="ck-tick" x1={t.x} x2={t.x} y1={baseline} y2={baseline + 4} />
+      <text
+        x={t.x}
+        y={baseline + 7}
+        dominant-baseline="hanging"
+        text-anchor={t.x <= left + 18 ? "start" : t.x >= right - 18 ? "end" : "middle"}
+      >{t.label}</text>
+    </>
+  ))}
+</g>

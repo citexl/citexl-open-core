@@ -1,0 +1,23 @@
+# dependencies
+node_modules/
+
+# build output
+dist/
+.astro/
+
+# secrets and local settings: never commit these
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+google-service-account*.json
+github-app*.pem
+
+# logs and editor files
+*.log
+npm-debug.log*
+.DS_Store
+.vscode/
+.idea/

@@ -1,0 +1,101 @@
+---
+export const prerender = false;
+import AuthLayout from "../../layouts/AuthLayout.astro";
+import ProviderButtons from "../../components/ProviderButtons.astro";
+import { backend, cookieOf } from "../../lib/backend.js";
+
+/* The page an invitation email links to. Anyone can open it (the link is the secret); what it offers depends on whether the link is
+   still good, whether the address already has an account, and who is signed in. */
+const { token } = Astro.params;
+const cookie = cookieOf(Astro.request);
+const user = Astro.locals.user;
+const here = `/invite/${token}`;
+
+const preview = await backend.get(`/api/v1/invitations/${encodeURIComponent(token)}`, cookie);
+const inv = preview.ok ? preview.data : null;
+
+let error = "";
+const messageOf = (res) => {
+  const e = res.data?.error;
+  return (typeof e === "string" ? e : e?.message) || "Something went wrong.";
+};
+
+if (Astro.request.method === "POST" && inv?.status === "pending") {
+  const form = await Astro.request.formData();
+  const action = String(form.get("action") || "");
+  if (action === "accept" && user) {
+    const res = await backend.post(`/api/v1/invitations/${encodeURIComponent(token)}/accept`, {}, cookie);
+    if (res.ok) return Astro.redirect("/app");
+    error = messageOf(res);
+  } else if (action === "signup" && !user) {
+    const res = await backend.post("/api/auth/signup", {
+      email: inv.email,
+      name: String(form.get("name") || ""),
+      password: String(form.get("password") || ""),
+      inviteToken: token,
+    });
+    if (res.ok) {
+      return new Response(null, { status: 302, headers: { Location: "/app", ...(res.setCookie ? { "Set-Cookie": res.setCookie } : {}) } });
+    }
+    error = typeof res.data?.error === "string" ? res.data.error : messageOf(res);
+  }
+}
+
+const ROLE_TEXT = { admin: "an admin", member: "a member", viewer: "a viewer (read only)" };
+const signedInOther = Boolean(user && inv && user.email.toLowerCase() !== inv.email.toLowerCase());
+const state = !inv ? "missing" : inv.status !== "pending" ? inv.status : "open";
+---
+<AuthLayout
+  title="Invitation — CiteXL"
+  heading={state === "open" ? `Join ${inv.organisation}` : state === "missing" ? "This invitation link is not valid" : state === "expired" ? "This invitation has expired" : state === "revoked" ? "This invitation was withdrawn" : "This invitation was already used"}
+  sub={state === "open" ? `You were invited as ${ROLE_TEXT[inv.role] || "a member"}.` : undefined}
+>
+  {state === "missing" && <p class="au-note">It may have been copied wrongly. Ask the person who invited you to send it again.</p>}
+  {state === "expired" && <p class="au-note">Invitations work for a limited time. Ask an owner or admin of {inv.organisation} to send a new one.</p>}
+  {state === "revoked" && <p class="au-note">Ask an owner or admin of {inv.organisation} if you should still have access.</p>}
+  {state === "accepted" && (user ? <a class="btn au-btn" href="/app">Open your projects</a> : <a class="btn au-btn" href="/login?next=%2Fapp">Sign in</a>)}
+
+  {state === "open" && (
+    <>
+      <dl class="au-facts">
+        <div><dt>Invitation for</dt><dd>{inv.email}</dd></div>
+        <div><dt>Projects</dt><dd>{inv.role === "admin" ? "All projects" : inv.projects?.length ? inv.projects.join(", ") : "None shared yet. An owner or admin can share some."}</dd></div>
+      </dl>
+      {error && <div class="notice err" role="alert"><p>{error}</p></div>}
+
+      {user && !signedInOther && (
+        <form method="POST" class="au-form">
+          <input type="hidden" name="action" value="accept" />
+          <button class="btn" type="submit">Join {inv.organisation}</button>
+        </form>
+      )}
+      {signedInOther && (
+        <>
+          <div class="notice info"><p>You are signed in as <b>{user.email}</b>, but this invitation is for <b>{inv.email}</b>.</p></div>
+          <a class="btn au-btn" href={`/logout?next=${encodeURIComponent(here)}`}>Sign out and continue</a>
+        </>
+      )}
+      {!user && inv.has_account && (
+        <>
+          <div class="notice info"><p>There is already an account for {inv.email}. Sign in to accept.</p></div>
+          <ProviderButtons next="/app" invite={token} divider={false} />
+          <a class="btn au-btn" href={`/login?next=${encodeURIComponent(here)}`}>Sign in to accept</a>
+        </>
+      )}
+      {!user && !inv.has_account && (
+        <ProviderButtons next="/app" invite={token} />
+        <form method="POST" class="au-form">
+          <input type="hidden" name="action" value="signup" />
+          <div class="fld"><label for="iv-name">Your name</label><input id="iv-name" name="name" type="text" required autocomplete="name" /></div>
+          <div class="fld">
+            <label for="iv-pass">Choose a password</label>
+            <input id="iv-pass" name="password" type="password" required minlength="10" autocomplete="new-password" />
+            <span class="hint">At least 10 characters.</span>
+          </div>
+          <button class="btn" type="submit">Create account and join</button>
+        </form>
+      )}
+    </>
+  )}
+</AuthLayout>
+

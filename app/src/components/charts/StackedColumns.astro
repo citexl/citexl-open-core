@@ -1,0 +1,170 @@
+---
+/**
+ * StackedColumns: the stacked column chart behind IssuesOverTime and SpendPerDay (use those). One column per reading,
+ * split into stacks that add up to the column. Hover or focus (Left/Right/Home/End) for the card of one column.
+ *
+ * Data
+ *   x       string[]       one label per column; ISO dates are written "Aug 6"
+ *   stacks  { id: string, name: string, values: (number | null)[], tone?: "good" | "warn" | "bad" | "muted" | "accent" }[]
+ *           values[i] belongs to x[i]. A null counts as nothing in the stack and reads "n/a" in the card; a column
+ *           where every stack is null is left empty (a gap), not drawn as 0. Stacks are drawn bottom to top in order.
+ * Props
+ *   unit       "$" | ""          how values are written
+ *   reference  { value: number, label: string }   a dashed reference line (a daily budget, say)
+ *   n, nLabel, thinBelow         sample size chip (thinBelow 0 turns the thin note off)
+ *   title, description, emptyTitle, emptyHint
+ * Slot "above": content shown above the chart inside the card (a summary row).
+ */
+import ChartFrame from "./ChartFrame.astro";
+import TimeAxes from "./TimeAxes.astro";
+import { isNum, sum, fmtDate, fmtUsd, fmtInt, fmtCompact, niceTicks, pickIndices, parseDay, clamp } from "./chart-utils.js";
+
+interface Stack { id: string; name: string; values: (number | null)[]; tone?: "good" | "warn" | "bad" | "muted" | "accent" }
+interface Props {
+  x: string[];
+  stacks: Stack[];
+  unit?: "$" | "";
+  reference?: { value: number; label: string };
+  n?: number | null;
+  nLabel?: string;
+  thinBelow?: number;
+  title?: string;
+  description?: string;
+  emptyTitle?: string;
+  emptyHint?: string;
+  /** Draw a green cap for a column whose total is 0 (a clean audit) and a grey dash where nothing was recorded. */
+  zeroMarker?: boolean;
+}
+
+const {
+  x = [],
+  stacks = [],
+  unit = "",
+  reference: refLine,
+  n = null,
+  nLabel = "readings",
+  thinBelow = 0,
+  title = "Totals",
+  description = "",
+  emptyTitle = "Nothing recorded yet",
+  emptyHint = "",
+  zeroMarker = false,
+} = Astro.props;
+
+const N = (v: unknown): number => v as number;
+const fmt = (v: number | null | undefined) => (!isNum(v) ? "n/a" : unit === "$" ? fmtUsd(v) : fmtInt(v));
+const tick = (v: number) => (unit === "$" ? (v >= 1000 ? `$${fmtCompact(v)}` : Number.isInteger(v) ? `$${v}` : `$${v.toFixed(v < 0.1 ? 3 : 2)}`) : fmtCompact(v));
+const label = (s: string) => (Number.isFinite(parseDay(s)) ? fmtDate(s) : String(s).slice(0, 12));
+const labelLong = (s: string) => (Number.isFinite(parseDay(s)) ? fmtDate(s, "long") : String(s));
+const cls = (s: Stack, i: number) => (s.tone ? `ck-tone-${s.tone}` : i === 0 ? "ck-c0" : `ck-c${((i - 1) % 7) + 1}`);
+
+const totals = x.map((_, i) => {
+  const vals = stacks.map((s) => s.values[i]);
+  return vals.some(isNum) ? sum(vals) : null;
+});
+const hasData = x.length > 0 && totals.some(isNum);
+
+const W = 640, H = 280, L = 48, R = 16, T = 12, B = 32;
+const base = H - B;
+const maxTotal = Math.max(0, ...totals.map((t) => (isNum(t) ? N(t) : 0)), refLine ? refLine.value * 1.05 : 0);
+const wholeCounts = unit === "" && totals.every((t) => !isNum(t) || Number.isInteger(N(t)));
+const tk = wholeCounts && maxTotal <= 4 ? niceTicks(0, 4, 4) : niceTicks(0, maxTotal > 0 ? maxTotal * 1.06 : 1, 4);
+const anyClean = zeroMarker && totals.some((t) => isNum(t) && N(t) === 0);
+const anyUnknown = zeroMarker && totals.some((t) => !isNum(t));
+const yOf = (v: number) => base - (clamp(v, 0, tk.max) / (tk.max || 1)) * (base - T);
+const slot = (W - L - R) / Math.max(1, x.length);
+const barW = clamp(slot * 0.66, 2, 30);
+const cx = (i: number) => L + slot * (i + 0.5);
+const yTicks = tk.ticks.map((v: number) => ({ y: yOf(v), label: tick(v) }));
+const xTicks = pickIndices(x.length, 5).map((i: number) => ({ x: cx(i), label: label(x[i]) }));
+const xs = x.map((_, i) => cx(i).toFixed(1)).join(",");
+
+function bars(i: number) {
+  let acc = 0;
+  const out: { y: number; h: number; si: number }[] = [];
+  stacks.forEach((s, si) => {
+    const v = s.values[i];
+    if (!isNum(v) || N(v) <= 0) return;
+    const y1 = yOf(acc), y0 = yOf(acc + N(v));
+    acc += N(v);
+    out.push({ y: y0, h: Math.max(0.5, y1 - y0), si });
+  });
+  return out;
+}
+const aria = hasData
+  ? `${title}. ${x.length} columns from ${label(x[0])} to ${label(x[x.length - 1])}. Latest total ${fmt(totals[totals.length - 1])}; highest ${fmt(Math.max(...totals.filter(isNum).map(N)))}. A table of the data follows the chart.`
+  : "No data.";
+---
+
+<ChartFrame
+  title={title}
+  description={description}
+  n={n}
+  nLabel={nLabel}
+  thinBelow={thinBelow}
+  empty={!hasData}
+  emptyTitle={emptyTitle}
+  emptyHint={emptyHint}
+>
+  <slot name="above" />
+  <div class="ck-plot" data-xs={xs} data-vbw={W} tabindex="0" role="group" aria-label={`${title}. Use the left and right arrow keys to read each column.`}>
+    <svg class="ck-svg" viewBox={`0 0 ${W} ${H}`} data-vbw={W} role="img" aria-label={aria}>
+      <title>{title}</title>
+      <TimeAxes left={L} right={W - R} baseline={base} yTicks={yTicks} xTicks={xTicks} />
+      {x.map((_, i) => (
+        <g>
+          {bars(i).map((b) => <rect class={`ck-bar ${cls(stacks[b.si], b.si)}`} x={cx(i) - barW / 2} y={b.y} width={barW} height={b.h} />)}
+          {zeroMarker && isNum(totals[i]) && N(totals[i]) === 0 && <rect class="ck-clean" x={cx(i) - barW / 2} y={base - 7} width={barW} height={7} rx="2"><title>No issues</title></rect>}
+          {zeroMarker && !isNum(totals[i]) && <rect class="ck-none" x={cx(i) - barW / 2} y={base - 2} width={barW} height={2}><title>Not recorded</title></rect>}
+        </g>
+      ))}
+      {refLine && (
+        <>
+          <line class="ck-ref" x1={L} x2={W - R} y1={yOf(refLine.value)} y2={yOf(refLine.value)} />
+          <text x={W - R} y={yOf(refLine.value) - 5} text-anchor="end" class="ck-t-2">{refLine.label}</text>
+        </>
+      )}
+      {x.map((_, i) => (
+        <g class="ck-focus" data-i={i}>
+          <rect class="ck-hl" x={cx(i) - slot / 2} y={T} width={slot} height={base - T} />
+        </g>
+      ))}
+    </svg>
+  </div>
+
+  <div class="ck-cards">
+    {x.map((xv, i) => (
+      <div data-i={i}>
+        <p class="ck-tip-title">{labelLong(xv)}<span>{fmt(totals[i])}</span></p>
+        {[...stacks.keys()].reverse().map((si) => (
+          <div class="ck-tip-row">
+            <span class={`ck-sw ${cls(stacks[si], si)}`}></span>
+            <span>{stacks[si].name}</span>
+            <b>{fmt(stacks[si].values[i])}</b>
+          </div>
+        ))}
+      </div>
+    ))}
+  </div>
+
+  <ul class="ck-legend" slot="legend">
+    {stacks.map((s, si) => <li><span class={`ck-sw ${cls(s, si)}`}></span>{s.name}</li>)}
+    {anyClean && <li><span class="ck-sw ck-clean"></span>No issues</li>}
+    {anyUnknown && <li><span class="ck-sw ck-none"></span>Not recorded</li>}
+    {refLine && <li><span class="ck-ref-leg">{refLine.label}</span></li>}
+  </ul>
+
+  <table slot="table">
+    <thead><tr><th scope="col">Date</th>{stacks.map((s) => <th scope="col" class="num">{s.name}</th>)}<th scope="col" class="num">Total</th></tr></thead>
+    <tbody>
+      {x.map((xv, i) => (
+        <tr><th scope="row">{label(xv)}</th>{stacks.map((s) => <td class="num">{fmt(s.values[i])}</td>)}<td class="num">{fmt(totals[i])}</td></tr>
+      ))}
+    </tbody>
+  </table>
+</ChartFrame>
+
+<style is:global>
+  .ck-clean { fill: #14804a; } .ck-none { fill: #c8ccd8; }
+  .ck-sw.ck-clean { background: #14804a; } .ck-sw.ck-none { background: #c8ccd8; }
+</style>

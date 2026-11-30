@@ -1,0 +1,38 @@
+---
+export const prerender = false;
+import AuthLayout from "../layouts/AuthLayout.astro";
+import { backend, cookieOf } from "../lib/backend.js";
+
+/* The first step for someone who signed in with Google: name the organisation. (People who sign up with a password name it on the
+   sign-up form.) Held in front of every other page by the middleware until it is done. */
+const user = Astro.locals.user;
+if (!user) return Astro.redirect("/login?next=/welcome");
+const rawNext = Astro.url.searchParams.get("next") || "";
+const next = rawNext.startsWith("/") && !rawNext.startsWith("//") && !rawNext.startsWith("/welcome") ? rawNext : "/app";
+if (!user.org_setup_pending) return Astro.redirect(next);
+
+let error = "";
+let value = "";
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  value = String(form.get("orgName") || "").trim();
+  const res = await backend.post("/api/v1/organisation/setup", { name: value }, cookieOf(Astro.request));
+  if (res.ok) return Astro.redirect(next);
+  error = (typeof res.data?.error === "string" ? res.data.error : res.data?.error?.message) || "Something went wrong.";
+}
+const first = String(user.name || user.email || "").split(/[\s@]/)[0];
+---
+
+<AuthLayout title="Name your organisation — CiteXL" heading={first ? `Welcome, ${first}` : "Welcome"} sub="One more step: name your organisation. It holds your websites, your team and your billing.">
+  {error && <div class="notice err" role="alert"><p>{error}</p></div>}
+  <form method="POST" class="au-form">
+    <input type="hidden" name="next" value={next} />
+    <div class="fld">
+      <label for="orgName">Organisation name</label>
+      <input id="orgName" name="orgName" type="text" value={value} placeholder="Acme Ltd" required minlength="2" maxlength="80" autofocus />
+      <span class="hint">Your company, team or client. You can rename it later and add more organisations.</span>
+    </div>
+    <button class="btn" type="submit">Continue</button>
+  </form>
+  <p class="au-alt" slot="below"><a href="/logout">Sign out</a></p>
+</AuthLayout>

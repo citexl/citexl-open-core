@@ -1,0 +1,652 @@
+---
+export const prerender = false;
+import AppShell from "../../layouts/AppShell.astro";
+import { backend, cookieOf } from "../../lib/backend.js";
+
+/* Team: who is in the organisation, what each person can do, which projects they reach, invitations, and switching between
+   organisations. Plain forms (no client framework), like the Automation page: every change is a POST to the same address. */
+const user = Astro.locals.user;
+const cookie = cookieOf(Astro.request);
+let error = "";
+let notice = "";
+let fresh = null; // { email, accept_url, email_sent } shown once after an invitation is made or resent
+
+const messageOf = (res) => {
+  const e = res.data?.error;
+  return (typeof e === "string" ? e : e?.message) || "Something went wrong.";
+};
+const call = (path, body) => backend.post(`/api/v1${path}`, body ?? {}, cookie);
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const action = String(form.get("action") || "");
+  const str = (k) => String(form.get(k) || "").trim();
+  let res = null;
+
+  if (action === "invite") {
+    const level = str("level") === "viewer" ? "viewer" : "editor";
+    const grants = form.getAll("pj").map((id) => ({ project_id: String(id), role: level }));
+    res = await call("/team/invitations", { email: str("email"), role: str("role") || "member", project_grants: grants });
+    if (res.ok) {
+      fresh = { email: res.data.email, accept_url: res.data.accept_url, email_sent: res.data.email_sent };
+      notice = `Invitation created for ${res.data.email}.`;
+    }
+  } else if (action === "resend") {
+    res = await call(`/team/invitations/${str("id")}/resend`);
+    if (res.ok) {
+      fresh = { email: res.data.email, accept_url: res.data.accept_url, email_sent: res.data.email_sent };
+      notice = `A new link was made for ${res.data.email}. The earlier one no longer works.`;
+    }
+  } else if (action === "revoke") {
+    res = await call(`/team/invitations/${str("id")}/revoke`);
+    if (res.ok) notice = "Invitation withdrawn.";
+  } else if (action === "role_create") {
+    const onSet = new Set(form.getAll("on").map(String));
+    res = await call("/team/roles/custom", { name: str("name"), base_role: str("base_role"), features_off: String(form.get("all") || "").split(",").filter((k) => k && !onSet.has(k)) });
+    if (res.ok) notice = "Role created.";
+  } else if (action === "role_delete") {
+    res = await call(`/team/roles/custom/${str("id")}/delete`);
+    if (res.ok) notice = "Role deleted. People who had it keep their member or viewer role.";
+  } else if (action === "role_assign") {
+    res = await call(`/team/members/${str("user_id")}/custom-role`, { role_id: str("role_id") });
+    if (res.ok) notice = "Role updated.";
+  } else if (action === "set_features") {
+    const on = new Set(form.getAll("on").map(String));
+    const off = String(form.get("all") || "").split(",").filter((k) => k && !on.has(k));
+    res = await call(`/team/members/${str("user_id")}/features`, { off });
+    if (res.ok) notice = "Pages updated.";
+  } else if (action === "role") {
+    res = await call(`/team/members/${str("user_id")}/role`, { role: str("role") });
+    if (res.ok) notice = "Role updated.";
+  } else if (action === "remove") {
+    res = await call(`/team/members/${str("user_id")}/remove`);
+    if (res.ok) notice = "Removed from the organisation.";
+  } else if (action === "leave") {
+    res = await call(`/team/members/${user.id}/remove`);
+    if (res.ok) return Astro.redirect("/app");
+  } else if (action === "delete_org") {
+    res = await call("/team/organisation/delete", { confirm: str("confirm") });
+    if (res.ok) return Astro.redirect("/app");
+  } else if (action === "set_projects") {
+    const grants = form.getAll("pj").map((id) => ({ project_id: String(id), role: str(`lv_${id}`) === "viewer" ? "viewer" : "editor" }));
+    res = await call(`/team/members/${str("user_id")}/projects`, { grants });
+    if (res.ok) notice = "Project access saved.";
+  } else if (action === "switch") {
+    res = await call("/team/organisations/switch", { organisation_id: str("organisation_id") });
+    if (res.ok) return Astro.redirect("/app/team");
+  } else if (action === "create_org") {
+    res = await call("/team/organisations", { name: str("name") });
+    if (res.ok) return Astro.redirect("/app/team");
+  } else if (action === "bulk_role") {
+    const ids = form.getAll("uid").map(String);
+    if (ids.length === 0) error = "Tick at least one person first.";
+    else {
+      res = await call("/team/members/bulk-role", { user_ids: ids, role: str("role") });
+      if (res.ok) notice = `${res.data.changed} ${res.data.changed === 1 ? "person" : "people"} now ${res.data.changed === 1 ? "has" : "have"} the ${str("role")} role.${res.data.skipped.length ? ` ${res.data.skipped.length} skipped (already had it).` : ""}`;
+    }
+  } else if (action === "suspend" || action === "restore") {
+    res = await call(`/team/members/${str("user_id")}/${action}`);
+    if (res.ok) notice = action === "suspend" ? "Suspended. They cannot use this organisation until restored." : "Restored.";
+  } else if (action === "transfer") {
+    res = await call("/team/transfer-ownership", { user_id: str("user_id"), confirm: str("confirm") });
+    if (res.ok) notice = "Ownership transferred. You are now an admin.";
+  } else if (action === "domain_add") {
+    res = await call("/team/domains", { domain: str("domain"), join_role: str("join_role") === "member" ? "member" : "viewer" });
+    if (res.ok) notice = `People with a confirmed @${res.data.domain} email now join automatically.`;
+  } else if (action === "domain_remove") {
+    res = await call("/team/domains/remove", { domain: str("domain") });
+    if (res.ok) notice = "Stopped joining by email domain.";
+  } else if (action === "rename_org") {
+    res = await call("/team/organisation/rename", { name: str("name") });
+    if (res.ok) notice = "Organisation renamed.";
+  }
+  if (res && !res.ok) error = messageOf(res);
+}
+
+const teamRes = await backend.get("/api/v1/team", cookie);
+if (teamRes.status === 401) return Astro.redirect("/login?next=/app/team");
+const team = teamRes.ok ? teamRes.data : null;
+const orgsRes = await backend.get("/api/v1/team/organisations", cookie);
+const orgs = orgsRes.ok ? orgsRes.data.organisations || [] : [];
+
+const yourRole = team?.your_role || "member";
+const isManager = yourRole === "owner" || yourRole === "admin";
+const [domainsRes, activityRes] = isManager
+  ? await Promise.all([backend.get("/api/v1/team/domains", cookie), backend.get("/api/v1/team/activity?limit=30", cookie)])
+  : [null, null];
+const domains = domainsRes?.ok ? domainsRes.data : { rules: [], suggestion: null, can_edit: false };
+const events = activityRes?.ok ? activityRes.data.entries || [] : [];
+const EVENT = {
+  "invitation.created": "invited someone", "invitation.resent": "resent an invitation", "invitation.revoked": "withdrew an invitation", "invitation.accepted": "accepted an invitation",
+  "member.role_changed": "changed a role", "member.removed": "removed a member", "member.left": "left the organisation", "member.projects_set": "changed a member's projects",
+  "member.suspended": "suspended a member", "member.restored": "restored a member", "member.joined_by_domain": "joined by company email",
+  "project_access.granted": "shared a project", "project_access.changed": "changed project access", "project_access.removed": "stopped sharing a project",
+  "organisation.ownership_transferred": "transferred ownership", "organisation.renamed": "renamed the organisation", "domain.enabled": "turned on joining by email domain", "domain.disabled": "turned off joining by email domain",
+};
+const whenAt = (v) => new Date(v).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const isOwner = yourRole === "owner";
+const canManage = yourRole === "owner" || yourRole === "admin";
+const projects = team?.projects || [];
+const members = team?.members || [];
+const invitations = team?.invitations || [];
+
+// What each member who does not reach everything has, per project (one small call each; teams are small).
+const access = new Map();
+if (canManage) {
+  await Promise.all(members.filter((m) => !m.sees_all_projects).map(async (m) => {
+    const r = await backend.get(`/api/v1/team/members/${m.user_id}/projects`, cookie).catch(() => null);
+    access.set(m.user_id, new Map(((r?.ok ? r.data.projects : []) || []).map((p) => [p.id, p.access])));
+  }));
+}
+
+const ROLE_LABEL = { owner: "Owner", admin: "Admin", member: "Member", viewer: "Viewer" };
+const date = (t) => new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+/* The only owner cannot leave (the organisation would have nobody in charge). If they are also the only person, deleting the organisation is the way out. */
+const ownerCount = members.filter((m) => m.role === "owner" && m.status !== "suspended").length;
+const soleOwner = isOwner && ownerCount === 1;
+const alone = members.length === 1;
+const canRemove = (m) => !m.is_you && (isOwner || (yourRole === "admin" && (m.role === "member" || m.role === "viewer")));
+---
+
+<AppShell title="Team — CiteXL" active="team" user={user}>
+  <div class="page-head">
+    <h1>Team</h1>
+    <p>
+      {team?.organisation?.name || "Your organisation"}. You are {yourRole === "admin" ? "an" : "a"} <b>{ROLE_LABEL[yourRole].toLowerCase()}</b>.
+      Owners and admins reach every project; members and viewers reach the projects shared with them.
+    </p>
+  </div>
+
+  {error && <div class="panel tm-error" role="alert"><p>{error}</p></div>}
+  {notice && <div class="panel tm-notice" role="status"><p>{notice}</p></div>}
+  {team && (
+    <nav class="tm-tabs" role="tablist" aria-label="Team sections">
+      <button type="button" role="tab" data-tm-tab="people" aria-selected="true">People</button>
+      {isOwner && <button type="button" role="tab" data-tm-tab="roles" aria-selected="false">Roles</button>}
+      {!isOwner && <button type="button" role="tab" data-tm-tab="roles" aria-selected="false">Roles</button>}
+      <button type="button" role="tab" data-tm-tab="organisation" aria-selected="false">Organisation</button>
+      {isManager && <button type="button" role="tab" data-tm-tab="activity" aria-selected="false">Activity</button>}
+    </nav>
+  )}
+
+  {
+    fresh && (
+      <div class="panel tm-fresh">
+        <h3>Invitation link for {fresh.email}</h3>
+        {fresh.email_sent
+          ? <p>We emailed it. You can also send this link yourself. It works once and expires in 7 days.</p>
+          : <p>Email is not set up on this server, so nothing was sent. Send this link to {fresh.email} yourself. It works once and expires in 7 days.</p>}
+        <div class="tm-linkrow">
+          <code id="tm-link">{fresh.accept_url}</code>
+          <button class="btn" type="button" id="tm-copy">Copy</button>
+        </div>
+      </div>
+    )
+  }
+
+  {
+    !team ? (
+      <div class="panel"><p>The team could not be loaded. Try again in a moment.</p></div>
+    ) : (
+      <>
+        <div class="panel" data-tm-pane="people">
+          <h3>Members <span class="count">{members.length}</span></h3>
+          {members.length > 6 && <input class="tm-search" type="search" placeholder="Search members" aria-label="Search members" data-tm-search autocomplete="off" />}
+          <div class="table-wrap">
+            <table class="data tm-table">
+              <thead>
+                <tr>{isOwner && <th class="tm-pick-c"><input type="checkbox" data-tm-all aria-label="Select everyone" /></th>}<th>Person</th><th>Role</th><th>Projects</th><th></th></tr>
+              </thead>
+              <tbody>
+                {members.map((m) => (
+                  <tr data-text={`${m.name || ""} ${m.email} ${m.role}`.toLowerCase()}>
+                    {isOwner && <td class="tm-pick-c">{!m.is_you && <input type="checkbox" name="uid" value={m.user_id} form="tm-bulk" aria-label={`Select ${m.name || m.email}`} />}</td>}
+                    <td>
+                      {m.name || m.email}
+                      {m.is_you && <span class="tm-you">you</span>}
+                      {m.status === "suspended" && <span class="badge warn tm-susp">Suspended</span>}
+                      <div class="tm-sub">{m.email} · joined {date(m.joined_at)}{m.last_login_at ? ` · last sign-in ${date(m.last_login_at)}` : ""}</div>
+                    </td>
+                    <td>
+                      {isOwner && !m.is_you ? (
+                        <form method="POST" class="tm-inline">
+                          <input type="hidden" name="action" value="role" />
+                          <input type="hidden" name="user_id" value={m.user_id} />
+                          <select name="role" aria-label={`Role of ${m.email}`} class="tm-select">
+                            {["owner", "admin", "member", "viewer"].map((r) => <option value={r} selected={r === m.role}>{ROLE_LABEL[r]}</option>)}
+                          </select>
+                          <button class="btn-secondary" type="submit">Save</button>
+                        </form>
+                      ) : (
+                        <span class={`tm-role tm-role-${m.role}`}>{ROLE_LABEL[m.role]}</span>
+                      )}
+                    </td>
+                    <td>
+                      {m.sees_all_projects ? (
+                        <span class="tm-sub">All {projects.length}</span>
+                      ) : canManage ? (
+                        <details class="tm-details">
+                          <summary>{m.project_count} of {projects.length}</summary>
+                          <form method="POST" class="tm-projects">
+                            <input type="hidden" name="action" value="set_projects" />
+                            <input type="hidden" name="user_id" value={m.user_id} />
+                            {projects.length === 0 && <p class="tm-sub">There are no projects yet.</p>}
+                            {projects.map((p) => (
+                              <label class="tm-proj">
+                                <input type="checkbox" name="pj" value={p.id} checked={Boolean(access.get(m.user_id)?.get(p.id))} />
+                                <span>{p.name}<small>{p.domain}</small></span>
+                                <select name={`lv_${p.id}`} aria-label={`Access to ${p.name}`} class="tm-select">
+                                  <option value="editor" selected={m.role !== "viewer" && access.get(m.user_id)?.get(p.id) !== "viewer"}>Can edit</option>
+                                  <option value="viewer" selected={m.role === "viewer" || access.get(m.user_id)?.get(p.id) === "viewer"}>View only</option>
+                                </select>
+                              </label>
+                            ))}
+                            <button class="btn" type="submit">Save access</button>
+                          </form>
+                        </details>
+                      ) : (
+                        <span class="tm-sub">{m.project_count}</span>
+                      )}
+                    </td>
+                    <td class="tm-actions">
+                      {canManage && !m.sees_all_projects && m.status !== "suspended" && (
+                        <details class="tm-details tm-feat">
+                          <summary>Pages{m.features_off.length > 0 ? ` (${m.features_off.length} off)` : ""}{m.custom_role_name ? ` · ${m.custom_role_name}` : ""}</summary>
+                          {isOwner && (team.custom_roles || []).length > 0 && (
+                            <form method="POST" class="tm-projects">
+                              <input type="hidden" name="action" value="role_assign" />
+                              <input type="hidden" name="user_id" value={m.user_id} />
+                              <label class="tm-proj"><span>Custom role</span>
+                                <select name="role_id" class="tm-select">
+                                  <option value="">None (plain {m.role})</option>
+                                  {team.custom_roles.map((r) => <option value={r.id} selected={m.custom_role_id === r.id}>{r.name} (from {r.base_role})</option>)}
+                                </select>
+                              </label>
+                              <button class="btn btn-secondary btn-sm" type="submit">Save role</button>
+                            </form>
+                          )}
+                          <form method="POST" class="tm-projects">
+                            <input type="hidden" name="action" value="set_features" />
+                            <input type="hidden" name="user_id" value={m.user_id} />
+                            <input type="hidden" name="all" value={(team.features || []).map((f) => f.key).join(",")} />
+                            {(team.features || []).map((f) => (
+                              <label class="tm-proj"><input type="checkbox" name="on" value={f.key} checked={!m.features_off.includes(f.key)} /><span>{f.label}</span></label>
+                            ))}
+                            <p class="tm-sub">Turn a page off to hide it from this person. A page your organisation does not have stays off for everyone.</p>
+                            <button class="btn" type="submit">Save pages</button>
+                          </form>
+                        </details>
+                      )}
+                      {canRemove(m) && (
+                        <form method="POST">
+                          <input type="hidden" name="action" value={m.status === "suspended" ? "restore" : "suspend"} />
+                          <input type="hidden" name="user_id" value={m.user_id} />
+                          <button class="btn-secondary btn-sm" type="submit">{m.status === "suspended" ? "Restore" : "Suspend"}</button>
+                        </form>
+                      )}
+                      {canRemove(m) && (
+                        <form method="POST" onsubmit="return window.confirm('Remove this person from the organisation? They lose access to its projects.')">
+                          <input type="hidden" name="action" value="remove" />
+                          <input type="hidden" name="user_id" value={m.user_id} />
+                          <button class="btn-secondary" type="submit">Remove</button>
+                        </form>
+                      )}
+                      {m.is_you && soleOwner && <span class="tm-sub tm-cant">The only owner cannot leave{alone ? "" : ". Make someone else an owner first."}</span>}
+                      {m.is_you && !soleOwner && (
+                        <form method="POST" onsubmit="return window.confirm('Leave this organisation? You lose access to its projects.')">
+                          <input type="hidden" name="action" value="leave" />
+                          <button class="btn-secondary" type="submit">Leave</button>
+                        </form>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {isOwner && members.length > 2 && (
+          <form method="POST" id="tm-bulk" class="tm-bulk">
+            <input type="hidden" name="action" value="bulk_role" />
+            <span class="tm-sub">Tick people in the table, then give them all</span>
+            <select name="role" class="tm-select" aria-label="Role for the selected people"><option value="admin">Admin</option><option value="member">Member</option><option value="viewer">Viewer</option><option value="owner">Owner</option></select>
+            <button class="btn btn-secondary btn-sm" type="submit">Apply to selected</button>
+          </form>
+        )}
+
+        {canManage && (
+          <div class="panel" data-tm-pane="people">
+            <h3>Invite someone</h3>
+            <form method="POST" class="tm-invite">
+              <input type="hidden" name="action" value="invite" />
+              <div class="tm-field tm-grow">
+                <label for="tm-email">Email address</label>
+                <input id="tm-email" name="email" type="email" required placeholder="name@company.com" autocomplete="off" />
+              </div>
+              <div class="tm-field">
+                <label for="tm-role">Role</label>
+                <select id="tm-role" name="role" class="tm-select">
+                  {isOwner && <option value="admin">Admin</option>}
+                  <option value="member" selected>Member</option>
+                  <option value="viewer">Viewer</option>
+                </select>
+              </div>
+              <div class="tm-field">
+                <label for="tm-level">Access to chosen projects</label>
+                <select id="tm-level" name="level" class="tm-select">
+                  <option value="editor">Can edit</option>
+                  <option value="viewer">View only</option>
+                </select>
+              </div>
+              {projects.length > 0 && (
+                <fieldset class="tm-pick" id="tm-pick">
+                  <legend>Projects they can open <span class="tm-sub">(not needed for admins, who reach all)</span></legend>
+                  {projects.map((p) => (
+                    <label class="tm-chk"><input type="checkbox" name="pj" value={p.id} /> {p.name} <small>{p.domain}</small></label>
+                  ))}
+                </fieldset>
+              )}
+              <button class="btn" type="submit">Send invitation</button>
+            </form>
+          </div>
+        )}
+
+        {canManage && invitations.length > 0 && (
+          <div class="panel" data-tm-pane="people">
+            <h3>Pending invitations <span class="count">{invitations.length}</span></h3>
+            <div class="table-wrap">
+              <table class="data tm-table">
+                <thead><tr><th>Email</th><th>Role</th><th>Projects</th><th>Expires</th><th></th></tr></thead>
+                <tbody>
+                  {invitations.map((i) => (
+                    <tr>
+                      <td>{i.email}<div class="tm-sub">invited by {i.invited_by || "an admin"}</div></td>
+                      <td><span class={`tm-role tm-role-${i.role}`}>{ROLE_LABEL[i.role]}</span></td>
+                      <td>{i.role === "admin" ? "All" : (i.project_grants || []).length}</td>
+                      <td>{date(i.expires_at)}</td>
+                      <td class="tm-actions">
+                        <form method="POST"><input type="hidden" name="action" value="resend" /><input type="hidden" name="id" value={i.id} /><button class="btn-secondary" type="submit">Resend</button></form>
+                        <form method="POST"><input type="hidden" name="action" value="revoke" /><input type="hidden" name="id" value={i.id} /><button class="btn-secondary" type="submit">Withdraw</button></form>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {isManager && (
+          <div class="panel" data-tm-pane="organisation">
+            <h3>Join by company email</h3>
+            <p class="tm-sub tm-lead">People whose confirmed email is on your company's domain join this organisation by themselves, with no project access until you share some.</p>
+            {domains.rules.length > 0 && (
+              <ul class="tm-rules">
+                {domains.rules.map((r) => (
+                  <li>
+                    <span><b>@{r.domain}</b> joins as {r.join_role === "member" ? "a member" : "a viewer"}</span>
+                    {domains.can_edit && <form method="POST"><input type="hidden" name="action" value="domain_remove" /><input type="hidden" name="domain" value={r.domain} /><button class="btn btn-secondary btn-sm" type="submit">Turn off</button></form>}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {domains.can_edit && domains.suggestion && (
+              <form method="POST" class="tm-inline">
+                <input type="hidden" name="action" value="domain_add" />
+                <input type="hidden" name="domain" value={domains.suggestion} />
+                <select name="join_role" class="tm-select" aria-label="Role for people who join"><option value="viewer">Viewer</option><option value="member">Member</option></select>
+                <button class="btn" type="submit">Let @{domains.suggestion} join automatically</button>
+              </form>
+            )}
+            {domains.can_edit && !domains.suggestion && domains.rules.length === 0 && <p class="tm-sub">Confirm your own work email on your profile first. It proves you own the domain. Free mail addresses such as Gmail cannot be used.</p>}
+            {!domains.can_edit && domains.rules.length === 0 && <p class="tm-sub">Not turned on. Only an owner can turn it on.</p>}
+          </div>
+        )}
+
+        {isOwner && members.filter((m) => !m.is_you && m.status !== "suspended").length > 0 && (
+          <div class="panel tm-danger" data-tm-pane="organisation">
+            <h3>Transfer ownership</h3>
+            <p class="tm-sub tm-lead">The person you choose becomes the owner and you become an admin. Only the new owner can undo it.</p>
+            <form method="POST" class="tm-inline" onsubmit="return window.confirm('Transfer ownership of this organisation?')">
+              <input type="hidden" name="action" value="transfer" />
+              <select name="user_id" class="tm-select" aria-label="New owner" required>
+                {members.filter((m) => !m.is_you && m.status !== "suspended").map((m) => <option value={m.user_id}>{m.name || m.email}</option>)}
+              </select>
+              <input name="confirm" type="text" required placeholder={`Type "${team?.organisation?.name}" to confirm`} aria-label="Type the organisation name to confirm" class="tm-confirm" autocomplete="off" />
+              <button class="btn btn-danger" type="submit">Transfer ownership</button>
+            </form>
+          </div>
+        )}
+
+        {isOwner && (
+          <div class="panel" data-tm-pane="roles">
+            <div class="cr-head">
+              <h3>Custom roles <span class="tm-sub">{(team.custom_roles || []).length}</span></h3>
+              <button class="btn btn-secondary btn-sm" type="button" data-dlg-open="cr-new">New role</button>
+            </div>
+            {(team.custom_roles || []).length === 0 ? (
+              <p class="tm-sub">None yet. A custom role is a named set of access, such as a client reviewer, that you give to people. Owner, Admin, Member and Viewer are built in.</p>
+            ) : (
+              <ul class="cr-list">
+                {team.custom_roles.map((r) => (
+                  <li>
+                    <div>
+                      <b>{r.name}</b>
+                      <span class="tm-sub">Starts from {r.base_role} · {r.members} {r.members === 1 ? "person" : "people"}</span>
+                      <span class="cr-pages">
+                        {(team.features || []).map((f) => <span class={`cr-chip ${r.features_off.includes(f.key) ? "off" : "on"}`}>{f.label}</span>)}
+                      </span>
+                    </div>
+                    <form method="POST" onsubmit="return window.confirm('Delete this role? People who have it keep their member or viewer role.')"><input type="hidden" name="action" value="role_delete" /><input type="hidden" name="id" value={r.id} /><button class="btn btn-quiet btn-sm" type="submit">Delete</button></form>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {isOwner && (
+          <dialog id="cr-new" class="dlg" aria-labelledby="cr-new-h">
+            <form method="POST" class="dlg-body">
+              <h2 id="cr-new-h">New custom role</h2>
+              <p>Name it, choose what it starts from, and tick the pages people with this role can use.</p>
+              <input type="hidden" name="action" value="role_create" />
+              <div class="fld"><label for="cr-name">Role name</label><input id="cr-name" name="name" type="text" required minlength="2" maxlength="40" placeholder="Client reviewer" autocomplete="off" /></div>
+              <div class="fld"><label for="cr-base">Starts from</label><select id="cr-base" name="base_role"><option value="viewer">Viewer: reads reports, cannot change anything</option><option value="member">Member: can run audits and add websites</option></select></div>
+              <fieldset class="cr-fs"><legend>Pages they can use</legend>
+                {(team.features || []).map((f) => <label class="tm-proj"><input type="checkbox" name="on" value={f.key} checked /><span>{f.label}</span></label>)}
+                <input type="hidden" name="all" value={(team.features || []).map((f) => f.key).join(",")} />
+              </fieldset>
+              <div class="dlg-actions"><button class="btn btn-secondary" type="button" data-dlg-close>Cancel</button><button class="btn" type="submit">Create role</button></div>
+            </form>
+          </dialog>
+        )}
+
+        {isManager && (
+          <div class="panel" data-tm-pane="activity">
+            <h3>Activity</h3>
+            {events.length === 0 ? <p class="tm-sub">Nothing yet. Invitations, role changes, sharing and suspensions appear here.</p> : (
+              <div class="table-wrap">
+                <table class="data tm-table">
+                  <thead><tr><th>When</th><th>Who</th><th>What</th></tr></thead>
+                  <tbody>
+                    {events.map((e) => (
+                      <tr><td class="tm-nowrap">{whenAt(e.at)}</td><td>{e.actor}</td><td>{EVENT[e.action] || e.action}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div class="panel" data-tm-pane="roles">
+          <h3>What each role can do</h3>
+          <div class="table-wrap">
+            <table class="data tm-table tm-roles">
+              <thead><tr><th>Role</th><th>Projects</th><th>Changes things</th><th>People and keys</th><th>Billing</th></tr></thead>
+              <tbody>
+                <tr><td>Owner</td><td>All</td><td>Yes</td><td>Invites, removes, changes roles, API keys</td><td>Pays and reads</td></tr>
+                <tr><td>Admin</td><td>All</td><td>Yes</td><td>Invites and removes members and viewers, shares projects, API keys</td><td>Reads</td></tr>
+                <tr><td>Member</td><td>Shared with them, and the ones they create</td><td>On projects where they can edit</td><td>No</td><td>No</td></tr>
+                <tr><td>Viewer</td><td>Shared with them</td><td>Never, read only</td><td>No</td><td>No</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </>
+    )
+  }
+
+  <div class="panel" data-tm-pane="organisation">
+    <h3>Organisations <span class="count">{orgs.length}</span></h3>
+    <div class="tm-orgs">
+      {orgs.map((o) => (
+        <div class="tm-org">
+          <div><b>{o.name}</b> <span class={`tm-role tm-role-${o.role}`}>{ROLE_LABEL[o.role]}</span>{o.active && <span class="tm-you">current</span>}</div>
+          {!o.active && (
+            <form method="POST"><input type="hidden" name="action" value="switch" /><input type="hidden" name="organisation_id" value={o.id} /><button class="btn-secondary" type="submit">Switch</button></form>
+          )}
+        </div>
+      ))}
+    </div>
+    <form method="POST" class="tm-inline tm-neworg">
+      <input type="hidden" name="action" value="create_org" />
+      <input name="name" type="text" required minlength="2" maxlength="80" placeholder="New organisation name" aria-label="New organisation name" />
+      <button class="btn-secondary" type="submit">Create organisation</button>
+    </form>
+    {isOwner && (
+      <form method="POST" class="tm-inline tm-neworg">
+        <input type="hidden" name="action" value="rename_org" />
+        <input name="name" type="text" required minlength="2" maxlength="80" value={team?.organisation?.name || ""} aria-label="Organisation name" />
+        <button class="btn-secondary" type="submit">Rename this organisation</button>
+      </form>
+    )}
+  </div>
+  {soleOwner && alone && (
+    <>
+      <div class="tm-end"><button class="btn btn-quiet btn-sm" type="button" data-dlg-open="tm-del">Delete this organisation...</button></div>
+      <dialog id="tm-del" class="dlg" aria-labelledby="tm-del-h">
+        <form method="POST" class="dlg-body">
+          <h2 id="tm-del-h">Delete {team?.organisation?.name}?</h2>
+          <p>You are the only person here, and the only owner cannot leave, so deleting the organisation is the way out. Its websites, audits, keys and history are removed for good. Your own account stays: it moves to another organisation of yours, or to a new empty one.</p>
+          <input type="hidden" name="action" value="delete_org" />
+          <div class="fld"><label for="tm-del-name">Type the organisation name to confirm</label><input id="tm-del-name" name="confirm" type="text" required placeholder={team?.organisation?.name} autocomplete="off" /></div>
+          <div class="dlg-actions"><button class="btn btn-secondary" type="button" data-dlg-close>Cancel</button><button class="btn btn-danger" type="submit">Delete organisation</button></div>
+        </form>
+      </dialog>
+    </>
+  )}
+</AppShell>
+
+<script is:inline>
+  (function () {
+    var tabs = [].slice.call(document.querySelectorAll("[data-tm-tab]"));
+    if (!tabs.length) return;
+    function show(key) {
+      tabs.forEach(function (b) { var on = b.getAttribute("data-tm-tab") === key; b.classList.toggle("on", on); b.setAttribute("aria-selected", String(on)); });
+      document.querySelectorAll("[data-tm-pane]").forEach(function (p) { p.hidden = p.getAttribute("data-tm-pane") !== key; });
+      try { sessionStorage.setItem("tm-tab", key); } catch (e) {}
+    }
+    tabs.forEach(function (b) { b.addEventListener("click", function () { show(b.getAttribute("data-tm-tab")); }); });
+    var start = "people"; try { start = sessionStorage.getItem("tm-tab") || "people"; } catch (e) {}
+    if (!tabs.some(function (b) { return b.getAttribute("data-tm-tab") === start; })) start = "people";
+    show(start);
+  })();
+</script>
+
+
+<style>
+  .tm-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin: 4px 0 16px; overflow-x: auto; }
+  .tm-tabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 10px 14px; font: inherit; font-size: 14px; font-weight: 500; color: var(--text-2); cursor: pointer; white-space: nowrap; }
+  .tm-tabs button:hover { color: var(--text); }
+  .tm-tabs button.on { color: var(--accent-ink); border-bottom-color: var(--accent); font-weight: 600; }
+  [data-tm-pane][hidden] { display: none !important; }
+
+  .cr-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 8px; }
+  .cr-head h3 { margin: 0; }
+  .cr-list { list-style: none; margin: 0; padding: 0; }
+  .cr-list li { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 12px 0; border-top: 1px solid var(--line-2); }
+  .cr-list b { display: block; font-size: 14px; }
+  .cr-pages { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .cr-chip { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); }
+  .cr-chip.on { background: var(--accent-wash); color: var(--accent-ink); border-color: transparent; }
+  .cr-chip.off { color: var(--text-3); text-decoration: line-through; }
+  .cr-fs { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; display: grid; gap: 6px; }
+  .cr-fs legend { font-size: 13px; font-weight: 600; padding: 0 6px; }
+
+  .tm-error { border-color: var(--fail); }
+  .tm-error p { color: var(--fail); margin: 0; }
+  .tm-notice { border-color: var(--accent); }
+  .tm-notice p { margin: 0; }
+  .tm-fresh { border-color: var(--accent); }
+  .tm-linkrow { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; }
+  .tm-linkrow code {
+    flex: 1; min-width: 260px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+    padding: 0.7rem 0.9rem; font-family: var(--mono); font-size: 0.83rem; overflow-wrap: anywhere;
+  }
+  .tm-table td { vertical-align: top; }
+  .tm-sub { color: var(--text-3); font-size: 0.8rem; font-weight: 400; }
+  .tm-you {
+    margin-left: 0.4rem; font-family: var(--mono); font-size: 0.62rem; letter-spacing: 0.07em; text-transform: uppercase;
+    padding: 0.14rem 0.4rem; border-radius: 4px; background: var(--surface-2); color: var(--text-2);
+  }
+  .tm-role {
+    font-family: var(--mono); font-size: 0.68rem; letter-spacing: 0.05em; text-transform: uppercase; font-weight: 600;
+    padding: 0.16rem 0.44rem; border-radius: 4px; background: var(--surface-2); color: var(--text-2);
+  }
+  .tm-role-owner, .tm-role-admin { background: var(--accent-wash); color: var(--accent); }
+  .tm-inline { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+  .tm-actions { white-space: nowrap; display: flex; gap: 0.4rem; flex-wrap: wrap; }
+  .tm-select, .tm-inline input[type="text"], .tm-invite input[type="email"] {
+    padding: 0.5rem 0.65rem; background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+    color: var(--text); font-family: var(--sans); font-size: 0.88rem;
+  }
+  .tm-invite { display: flex; gap: 0.9rem; flex-wrap: wrap; align-items: flex-end; }
+  .tm-field { display: flex; flex-direction: column; gap: 0.3rem; }
+  .tm-field label, .tm-pick legend { font-size: 0.82rem; font-weight: 600; }
+  .tm-grow { flex: 1; min-width: 240px; }
+  .tm-grow input { width: 100%; }
+  .tm-pick { flex: 1 0 100%; border: 1px solid var(--border); border-radius: 8px; padding: 0.7rem 0.9rem; display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; }
+  .tm-chk { font-size: 0.88rem; display: inline-flex; gap: 0.4rem; align-items: center; }
+  .tm-chk small, .tm-proj small { color: var(--text-3); margin-left: 0.35rem; }
+  .tm-details summary { cursor: pointer; color: var(--accent); font-size: 0.86rem; }
+  .tm-projects { margin-top: 0.6rem; display: grid; gap: 0.5rem; min-width: 300px; }
+  .tm-proj { display: grid; grid-template-columns: auto 1fr auto; gap: 0.6rem; align-items: center; font-size: 0.88rem; }
+  .tm-orgs { display: grid; gap: 0.5rem; margin-bottom: 1rem; }
+  .tm-org { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 0.6rem 0; border-bottom: 1px solid var(--border); }
+  .tm-neworg { margin-top: 0.7rem; }
+  .tm-search { width: min(320px, 100%); margin-bottom: 12px; }
+  .tm-pick-c { width: 28px; padding-right: 0 !important; }
+  .tm-bulk { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: -4px 0 16px; padding: 10px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+  .tm-susp { margin-left: 8px; }
+  .tm-lead { margin: 0 0 14px; max-width: 64ch; }
+  .tm-rules { list-style: none; margin: 0 0 14px; padding: 0; }
+  .tm-rules li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line-2); }
+  .tm-confirm { min-width: 260px; }
+  .tm-danger { border-color: color-mix(in srgb, var(--fail) 30%, var(--border)); }
+  .tm-nowrap { white-space: nowrap; }
+  .tm-cant { max-width: 170px; display: inline-block; line-height: 1.35; }
+  .tm-end { margin-top: 8px; display: flex; justify-content: flex-end; }
+  @media (max-width: 640px) { .tm-projects { min-width: 0; } }
+</style>
+
+<script is:inline>
+  document.getElementById("tm-copy")?.addEventListener("click", async (e) => {
+    const text = document.getElementById("tm-link")?.textContent || "";
+    try { await navigator.clipboard.writeText(text); e.currentTarget.textContent = "Copied"; } catch { e.currentTarget.textContent = "Select and copy"; }
+  });
+  document.querySelector("[data-tm-all]")?.addEventListener("change", (e) => {
+    document.querySelectorAll('input[name="uid"]').forEach((b) => { b.checked = e.target.checked; });
+  });
+  document.querySelector("[data-tm-search]")?.addEventListener("input", (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    document.querySelectorAll("tr[data-text]").forEach((r) => { r.hidden = q && r.getAttribute("data-text").indexOf(q) === -1; });
+  });
+  // A role of Admin reaches every project, so the project picker is not needed.
+  const role = document.getElementById("tm-role");
+  const pick = document.getElementById("tm-pick");
+  const sync = () => { if (pick && role) pick.style.display = role.value === "admin" ? "none" : ""; };
+  role?.addEventListener("change", sync); sync();
+</script>

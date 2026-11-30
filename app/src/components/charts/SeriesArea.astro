@@ -1,0 +1,15 @@
+---
+/**
+ * SeriesArea: like SeriesLine with a soft fill under each line, for a headline trend that should read heavier.
+ * Fills overlap rather than stack, so every series keeps its own true value. Null gaps break both the line and the
+ * fill. Props and data are those of SeriesChart: see the header there.
+ *
+ * Example
+ *   <SeriesArea title="Visibility score" unit="%" x={["2026-09-01","2026-10-01"]}
+ *               series={[{ id: "vis", name: "Visibility", values: [22, 31] }]} n={118} nLabel="answers" />
+ */
+import SeriesChart from "./SeriesChart.astro";
+const props = Astro.props;
+---
+
+<SeriesChart {...props} area />

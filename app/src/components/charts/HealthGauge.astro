@@ -1,0 +1,104 @@
+---
+/**
+ * HealthGauge: a 0 to 100 score on a half-circle, split into the four score bands. The bands match the product's
+ * score labels everywhere: Weak 0 to 30, Fair 31 to 70, Good 71 to 90, Excellent 91 to 100. The arc is filled up to
+ * the score and a marker sits at it; the number and the band name are printed in the middle, so the colour never
+ * carries the meaning alone.
+ *
+ * Props
+ *   value   number | null            the score, 0 to 100, shown as a whole number rounded down (the rule the bands use). null reads "n/a" (never 0)
+ *   label   string = "Health score"  what the score measures
+ *   n       number | null            sample behind the score (pages crawled, answers) and
+ *   nLabel  string = "pages"         what n counts; shown in the n chip
+ *   delta   number | null            change since the last reading, shown under the band name
+ *   hint    string                   one plain sentence under the gauge (how it is worked out, or what to do)
+ *   title, description
+ *
+ * States: value null is the empty state ("n/a"). With n set, fewer than 20 shows the thin-data note.
+ *
+ * Example
+ *   <HealthGauge value={72} label="Technical health" n={184} nLabel="pages" delta={3} hint="Share of crawled pages with no error-level issue." />
+ */
+import ChartFrame from "./ChartFrame.astro";
+import { isNum, clamp, bandOf, BANDS, arcPath, polar, fmtDelta } from "./chart-utils.js";
+
+interface Props {
+  value: number | null;
+  label?: string;
+  n?: number | null;
+  nLabel?: string;
+  delta?: number | null;
+  hint?: string;
+  title?: string;
+  description?: string;
+  info?: string;
+}
+
+const {
+  value = null,
+  label = "Health score",
+  n = null,
+  nLabel = "pages",
+  delta = null,
+  hint = "",
+  title = "Health score",
+  description = "A score from 0 to 100 based on technical checks and page content.",
+  info = "Score bands: Weak (0–30), Fair (31–70), Good (71–90), Excellent (91–100).",
+} = Astro.props;
+
+const CX = 120, CY = 124, R = 92, SW = 16;
+const has = isNum(value);
+const v = has ? clamp(value as number, 0, 100) : 0;
+const band = has ? bandOf(v) : null;
+const angleOf = (x: number) => -90 + (x / 100) * 180;
+// band edges: 0, 31, 71, 91, 100 on the scale
+const edges = [0, 31, 71, 91, 100];
+const segs = BANDS.map((b: { band: string; from: number; to: number; tone: string }, i: number) => {
+  const a = edges[i], z = edges[i + 1];
+  const gap = 0.7;
+  const full = arcPath(CX, CY, R, angleOf(a) + (i === 0 ? 0 : gap), angleOf(z) - (i === BANDS.length - 1 ? 0 : gap));
+  const upto = has && v > a ? arcPath(CX, CY, R, angleOf(a) + (i === 0 ? 0 : gap), angleOf(Math.min(z, v)) - (v >= z && i !== BANDS.length - 1 ? gap : 0)) : "";
+  return { ...b, full, upto };
+});
+const [mx, my] = polar(CX, CY, R, angleOf(v));
+const toneClass = (t: string) => `ck-g-${t}`;
+const aria = has ? `${label}: ${Math.floor(v)} out of 100, ${band?.band}.` : `${label}: not measured yet.`;
+---
+
+<ChartFrame
+  title={title}
+  description={description}
+  info={info}
+  n={has ? n : null}
+  nLabel={nLabel}
+  empty={!has}
+  emptyTitle="Not measured yet"
+  emptyHint="The score appears once the first run has finished. It is n/a until then, not 0."
+>
+  <svg class="ck-svg ck-gauge" viewBox="0 0 240 150" data-vbw="240" role="img" aria-label={aria} style="max-width:320px;margin:0 auto">
+    <title>{aria}</title>
+    {segs.map((s) => <path class={`ck-g-base ${toneClass(s.tone)}`} d={s.full} />)}
+    {segs.map((s) => s.upto && <path class={`ck-g-fill ${toneClass(s.tone)}`} d={s.upto} />)}
+    <circle cx={mx} cy={my} r="9" fill="var(--ck-surface)" stroke="var(--ck-ink)" stroke-width="2.5" />
+    <text x={CX} y={CY - 26} text-anchor="middle" dominant-baseline="central" class="ck-t-xxl ck-t-ink ck-t-strong">{Math.floor(v)}</text>
+    <text x={CX} y={CY - 2} text-anchor="middle" class="ck-t-lg ck-t-ink ck-t-strong">{band?.band}</text>
+    <text x={CX - R} y={CY + 16} text-anchor="middle" class="ck-t-sm">0</text>
+    <text x={CX + R} y={CY + 16} text-anchor="middle" class="ck-t-sm">100</text>
+  </svg>
+
+  {(hint || isNum(delta)) && (
+    <p class="ck-desc" style="text-align:center;margin:8px auto 0">
+      {isNum(delta) && <strong>{fmtDelta(delta)} since the last reading. </strong>}{hint}
+    </p>
+  )}
+
+  <ul class="ck-legend" slot="legend" style="justify-content:center">
+    {BANDS.map((b: { band: string; from: number; to: number; tone: string }) => (
+      <li class={band?.band === b.band ? "is-current" : ""}>
+        <span class={`ck-sw ${toneClass(b.tone)}`}></span>
+        {band?.band === b.band ? <b>{b.band} {b.from} to {b.to}</b> : <span>{b.band} {b.from} to {b.to}</span>}
+      </li>
+    ))}
+  </ul>
+</ChartFrame>
+

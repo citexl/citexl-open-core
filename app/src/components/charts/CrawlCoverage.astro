@@ -1,0 +1,103 @@
+---
+/**
+ * CrawlCoverage: how much of the site a crawl actually covered. One bar splits every discovered URL into crawled,
+ * skipped, errored, and not yet reached; the reasons for skipping are listed under it.
+ *
+ * Data
+ *   discovered  number                       URLs found (links, sitemaps) in this crawl
+ *   crawled     number                       URLs fetched and checked
+ *   skipped     number                       URLs deliberately not fetched
+ *   errors      number = 0                   URLs that failed (timeouts, 5xx, blocked)
+ *   reasons     { reason: string, count: number }[]   why URLs were skipped, e.g. "Blocked by robots.txt"
+ *   cap         number?                      the page limit for this crawl; if it was hit the chart says so
+ * Props
+ *   title, description
+ *
+ * "Not reached yet" is discovered minus the other three (never negative). Coverage is crawled / discovered.
+ * States: discovered = 0 is the empty state.
+ *
+ * Example
+ *   <CrawlCoverage discovered={1800} crawled={1420} skipped={260} errors={12} cap={2000}
+ *                  reasons={[{ reason: "Blocked by robots.txt", count: 180 }, { reason: "Outside the site", count: 80 }]} />
+ */
+import ChartFrame from "./ChartFrame.astro";
+import { isNum, fmtInt, fmtPct, shareOf } from "./chart-utils.js";
+
+interface Props {
+  discovered: number;
+  crawled: number;
+  skipped: number;
+  errors?: number;
+  reasons?: { reason: string; count: number }[];
+  cap?: number;
+  title?: string;
+  description?: string;
+}
+const {
+  discovered = 0,
+  crawled = 0,
+  skipped = 0,
+  errors = 0,
+  reasons = [],
+  cap,
+  title = "Crawl coverage",
+  description = "How much of the site this crawl reached, and why anything was left out.",
+} = Astro.props;
+
+const pending = Math.max(0, discovered - crawled - skipped - errors);
+const cov = shareOf(crawled, discovered);
+const capHit = isNum(cap) && crawled >= (cap as number) && pending > 0;
+const parts = [
+  { key: "crawled", name: "Crawled", value: crawled, cls: "ck-c0" },
+  { key: "skipped", name: "Skipped", value: skipped, cls: "ck-cx" },
+  { key: "errors", name: "Errors", value: errors, cls: "ck-tone-bad" },
+  { key: "pending", name: "Not reached yet", value: pending, cls: "" },
+];
+const rs = [...reasons].filter((r) => isNum(r.count) && r.count > 0).sort((a, b) => b.count - a.count);
+const rmax = Math.max(1, ...rs.map((r) => r.count));
+---
+
+<ChartFrame
+  title={title}
+  description={description}
+  n={discovered}
+  nLabel="URLs discovered"
+  thinBelow={0}
+  empty={!(discovered > 0)}
+  emptyTitle="No crawl yet"
+  emptyHint="Run a site audit. The crawler lists every URL it finds and how far it got."
+>
+  <dl class="ck-kv">
+    <div><dt>Coverage</dt><dd>{fmtPct(cov)}<small>{fmtInt(crawled)} of {fmtInt(discovered)}</small></dd></div>
+    <div><dt>Skipped</dt><dd>{fmtInt(skipped)}</dd></div>
+    <div><dt>Errors</dt><dd>{fmtInt(errors)}</dd></div>
+  </dl>
+
+  <div class="ck-track-bar is-tall" role="img" aria-label={`${fmtInt(crawled)} crawled, ${fmtInt(skipped)} skipped, ${fmtInt(errors)} errors and ${fmtInt(pending)} not reached yet, out of ${fmtInt(discovered)} URLs discovered.`}>
+    {parts.map((p) => p.value > 0 && (
+      <i class={p.cls || "ck-pending"} style={`width:${((p.value / discovered) * 100).toFixed(2)}%`} data-tip={`${p.name}\n${fmtInt(p.value)} URLs · ${fmtPct(shareOf(p.value, discovered), 1)}`}></i>
+    ))}
+  </div>
+
+  {rs.length > 0 && (
+    <>
+      <p class="ck-desc" style="margin:14px 0 4px;font-weight:600;color:var(--ck-ink)">Why URLs were skipped</p>
+      <ul class="ck-rows">
+        {rs.map((r) => (
+          <li class="ck-row">
+            <div class="ck-row-top"><span class="ck-row-label">{r.reason}</span><span class="ck-row-val">{fmtInt(r.count)}</span></div>
+            <div class="ck-track-bar" aria-hidden="true"><i class="ck-cx" style={`width:${((r.count / rmax) * 100).toFixed(2)}%`}></i></div>
+          </li>
+        ))}
+      </ul>
+    </>
+  )}
+
+  <ul class="ck-legend" slot="legend">
+    {parts.map((p) => (
+      <li><span class={`ck-sw ${p.cls}`} style={p.cls ? "" : "background:transparent;box-shadow:inset 0 0 0 1px var(--ck-ink-3)"}></span>{p.name}<b>{fmtInt(p.value)}</b></li>
+    ))}
+  </ul>
+
+  <Fragment slot="foot">{capHit ? `The page limit of ${fmtInt(cap)} was reached, so ${fmtInt(pending)} discovered URLs were not crawled. Raise the limit or run the crawl again to continue.` : ""}</Fragment>
+</ChartFrame>

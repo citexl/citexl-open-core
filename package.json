@@ -1,0 +1,14 @@
+{
+  "name": "citexl-open-core",
+  "version": "0.1.0",
+  "description": "Open-source platform foundation for CiteXL: accounts, organisations and roles, API keys, billing scaffold, a website crawler, a REST API and an MCP server.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "cd app && npm ci && npm run build",
+    "start": "cd app && npm start"
+  },
+  "license": "Apache-2.0"
+}

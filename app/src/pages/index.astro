@@ -1,0 +1,8 @@
+---
+export const prerender = false;
+
+// The app has no landing page of its own: the public site is citexl.com. Opening the app address takes a signed-in person to their projects
+// and anyone else to sign up. A query string (for example ?domain= or ?plan= from the website) is passed along.
+const search = Astro.url.search || "";
+return Astro.redirect(Astro.locals.user ? "/app" : `/signup${search}`);
+---

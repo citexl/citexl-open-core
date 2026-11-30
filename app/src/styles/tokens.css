@@ -1,0 +1,70 @@
+/* GEOLYTICS TOKENS (revamp, Nov 2026). docs/DESIGN_SYSTEM.md is the reference.
+   Adds only NEW names: the data colour registry, status washes, spacing and the new components' values. Loaded after system.css, it does not change
+   any existing token (--bg, --ink, --brand, fonts), so pages not yet migrated look exactly as before. Single light theme. */
+
+:root {
+  /* hairlines and fills the kit uses; the text and surface tokens come from system.css */
+  --rule: #e3e8f0; --rule-2: #edf1f6; --rule-strong: #cbd3df;
+  --surface-3: #eef2f7;
+  --cobalt: #1c4fd8; --cobalt-ink: #153da8; --cobalt-wash: #ebf0fe;
+
+  /* type sizes the kit uses; the font itself is the product font from system.css */
+  --font-ui: var(--sans);
+  --t-lg: 17px; --t-kpi: 28px; --t-hero: 36px;
+
+  /* the AI layer: one three-colour gradient (blue, violet, coral) for everything an AI produced */
+  --ai-1: #4285f4; --ai-2: #9b72cb; --ai-3: #d96570; --ai-ink: #5b3fa8;
+  --ai-grad: linear-gradient(120deg, var(--ai-1) 0%, var(--ai-2) 52%, var(--ai-3) 100%);
+  --ai-wash: linear-gradient(120deg, rgba(66, 133, 244, 0.10), rgba(155, 114, 203, 0.10) 52%, rgba(217, 101, 112, 0.10));
+
+  /* ---------- status ---------- */
+  --info: #1c4fd8; --info-ink: #153da8; --info-wash: #ebf0fe;
+  --neutral: #5f6b82; --neutral-ink: #3d4a60; --neutral-wash: #eef2f7;
+
+  /* ---------- data colour registry: metrics ---------- */
+  --m-clicks: #2563eb;      --m-clicks-ink: #1d4ed8;
+  --m-impressions: #0d9488; --m-impressions-ink: #0f766e;
+  --m-ctr: #0891b2;         --m-ctr-ink: #0e7490;
+  --m-conversions: #7c3aed; --m-conversions-ink: #6d28d9;
+  --m-leads: #ea580c;       --m-leads-ink: #c2410c;
+  --m-value: #db2777;       --m-value-ink: #be185d;
+  --m-spend: #475569;       --m-spend-ink: #334155;
+  --m-seo: #4f46e5;         --m-seo-ink: #4338ca;
+  --m-ai: #9333ea;          --m-ai-ink: #7e22ce;
+  --m-aeo: #0ea5e9;         --m-aeo-ink: #0369a1;
+  --m-position: #334155;    --m-position-ink: #1e293b;
+  --m-keywords: #0284c7;    --m-keywords-ink: #075985;
+  --m-links: #a16207;       --m-links-ink: #854d0e;
+  --m-issues: #64748b;      --m-issues-ink: #475569;
+  --m-citations: #c026d3;   --m-citations-ink: #a21caf;
+  --m-sessions: #65a30d;    --m-sessions-ink: #4d7c0f;
+
+  /* ---------- platforms and engines ---------- */
+  --p-google: #4285f4; --p-google_ads: #4285f4; --p-meta: #0866ff; --p-linkedin: #0a66c2; --p-microsoft: #00a4ef; --p-bing: #00a4ef;
+
+  /* ---------- scale, change, categories ---------- */
+  --seq-1: #eff4ff; --seq-2: #d6e2ff; --seq-3: #adc4fd; --seq-4: #7c9ef8; --seq-5: #4a74ee; --seq-6: #1c4fd8; --seq-7: #173ca6; --seq-8: #112b78;
+  --chg-down: #b91c1c; --chg-flat: #f1f5f9; --chg-up: #15803d;
+  --cat-1: #2563eb; --cat-2: #ea580c; --cat-3: #0d9488; --cat-4: #db2777; --cat-5: #7c3aed; --cat-6: #65a30d;
+  --cat-7: #0891b2; --cat-8: #ca8a04; --cat-9: #4f46e5; --cat-10: #e11d48; --cat-11: #475569; --cat-12: #059669;
+  --other: #cbd3df;
+
+  /* ---------- space (named sp-, the old --s-N scale in ui.css is different) ---------- */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px; --sp-8: 32px; --sp-10: 40px;
+  --card-pad: 20px;
+  --grid-gap: 16px;
+
+  /* ---------- shape and elevation ---------- */
+  --rad-chip: 999px; --rad-ctl: 8px; --rad-card: 12px; --rad-menu: 12px; --rad-band: 16px;
+  --e0: 0 1px 2px rgba(10, 23, 48, 0.04);
+  --e2: 0 10px 28px rgba(10, 23, 48, 0.12), 0 2px 6px rgba(10, 23, 48, 0.06);
+  --e3: 0 28px 64px rgba(10, 23, 48, 0.22), 0 4px 12px rgba(10, 23, 48, 0.08);
+  --focus: 0 0 0 2px #fff, 0 0 0 4px var(--cobalt);
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+}
+
+
+:where(.gx-kpi, .gx-rec, .gx-chip, .gx-seg > *, .gx-share-row, .gx-insight, .gx-iconbtn):focus-visible { outline: none; box-shadow: var(--focus); }
+@media (max-width: 640px) { :root { --card-pad: 16px; } }
+@media (min-width: 1280px) { :root { --grid-gap: 20px; } }

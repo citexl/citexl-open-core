@@ -1,0 +1,39 @@
+---
+export const prerender = false;
+import AuthLayout from "../layouts/AuthLayout.astro";
+import { backend } from "../lib/backend.js";
+
+/* The page the "confirm your email" link opens. A button confirms it (a link alone does not, so mail scanners that open links
+   cannot use up the token). */
+const token = Astro.url.searchParams.get("token") || "";
+const signedIn = Boolean(Astro.locals.user);
+let done = false;
+let joined = null;
+let error = "";
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const res = await backend.post("/api/auth/verify-email", { token: String(form.get("token") || token) });
+  if (res.ok) { done = true; joined = res.data.joined || null; }
+  else error = typeof res.data?.error === "string" ? res.data.error : "This confirmation link is invalid or has expired.";
+}
+---
+
+{done ? (
+  <AuthLayout title="Email confirmed — CiteXL" heading="Email confirmed" sub="Thank you. Your address is now confirmed.">
+    {joined && <div class="notice info"><p>You also joined <b>{joined.organisation}</b> as a {joined.role}, because your company enabled joining by email.</p></div>}
+    <a class="btn au-btn" href={signedIn ? "/app" : "/login"}>{signedIn ? "Open your projects" : "Sign in"}</a>
+  </AuthLayout>
+) : !token ? (
+  <AuthLayout title="Confirm your email — CiteXL" heading="This link is not valid" sub="Open the link from the email we sent, or request a new one from your profile.">
+    <a class="btn au-btn" href="/app/profile">Go to your profile</a>
+  </AuthLayout>
+) : (
+  <AuthLayout title="Confirm your email — CiteXL" heading="Confirm your email address" sub="One click to finish.">
+    {error && <div class="notice err" role="alert"><p>{error}</p></div>}
+    <form method="POST" class="au-form">
+      <input type="hidden" name="token" value={token} />
+      <button class="btn" type="submit">Confirm my email</button>
+    </form>
+  </AuthLayout>
+)}

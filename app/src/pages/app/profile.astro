@@ -1,0 +1,185 @@
+---
+export const prerender = false;
+import AppShell from "../../layouts/AppShell.astro";
+import ProviderButtons from "../../components/ProviderButtons.astro";
+import { backend, cookieOf } from "../../lib/backend.js";
+import { authErrorText } from "../../lib/auth-errors.js";
+
+/* Your account: name, how you sign in (password, Google, Microsoft), email confirmation and the devices you are signed in on.
+   Plain forms like the rest of the app; every change is a POST to this address. */
+const user = Astro.locals.user;
+const cookie = cookieOf(Astro.request);
+let mfaSetup = null;
+let recoveryCodes = null;
+let error = authErrorText(Astro.url.searchParams.get("error"));
+let notice = Astro.url.searchParams.get("linked") ? "Connected." : "";
+
+const msg = (res) => (typeof res.data?.error === "string" ? res.data.error : res.data?.error?.message) || "Something went wrong.";
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const action = String(form.get("action") || "");
+  const str = (k) => String(form.get(k) || "");
+  let res = null;
+  if (action === "profile") { res = await backend.post("/api/account/profile", { name: str("name") }, cookie); if (res.ok) notice = "Saved."; }
+  else if (action === "mfa_start") { res = await backend.post("/api/account/mfa/start", {}, cookie); if (res.ok) mfaSetup = res.data; }
+  else if (action === "mfa_enable") { res = await backend.post("/api/account/mfa/enable", { code: str("code") }, cookie); if (res.ok) { recoveryCodes = res.data.recovery_codes; notice = "Two-factor sign-in is on."; } else { const s = await backend.post("/api/account/mfa/start", {}, cookie).catch(() => null); }
+  }
+  else if (action === "mfa_disable") { res = await backend.post("/api/account/mfa/disable", { password: str("password"), code: str("code") }, cookie); if (res.ok) notice = "Two-factor sign-in is off."; }
+  else if (action === "password") {
+    if (str("newPassword") !== str("confirm")) { error = "Those passwords do not match."; }
+    else { res = await backend.post("/api/account/password", { currentPassword: str("currentPassword"), newPassword: str("newPassword") }, cookie); if (res.ok) notice = "Password saved."; }
+  }
+  else if (action === "disconnect") { res = await backend.post("/api/account/identities/disconnect", { provider: str("provider") }, cookie); if (res.ok) notice = "Disconnected."; }
+  else if (action === "revoke") { res = await backend.post("/api/account/sessions/revoke", str("handle") ? { handle: str("handle") } : { others: true }, cookie); if (res.ok) notice = "Signed out."; }
+  else if (action === "resend") { res = await backend.post("/api/account/verify-email/resend", {}, cookie); if (res.ok) notice = res.data.sent ? "We sent a confirmation link." : res.data.reason === "already_verified" ? "Your email is already confirmed." : "A link was sent a moment ago. Check your inbox."; }
+  if (res && !res.ok) error = msg(res);
+}
+
+const mfaRes = await backend.get("/api/account/mfa", cookie).catch(() => null);
+const mfa = mfaRes && mfaRes.ok ? mfaRes.data : { enabled: false, pending: false, recovery_left: 0 };
+const accountRes = await backend.get("/api/account", cookie);
+if (accountRes.status === 401) return Astro.redirect("/login?next=/app/profile");
+const a = accountRes.ok ? accountRes.data : null;
+const connected = new Map((a?.identities || []).map((i) => [i.provider, i]));
+const providers = a?.providers || [];
+const when = (t) => (t ? new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "");
+const device = (ua) => {
+  const s = String(ua || "");
+  const os = /Windows/.test(s) ? "Windows" : /Mac OS/.test(s) ? "macOS" : /Android/.test(s) ? "Android" : /iPhone|iPad/.test(s) ? "iOS" : /Linux/.test(s) ? "Linux" : "";
+  const br = /Edg\//.test(s) ? "Edge" : /Chrome\//.test(s) ? "Chrome" : /Firefox\//.test(s) ? "Firefox" : /Safari\//.test(s) ? "Safari" : "";
+  /* Say only what was recognised: "Chrome on Windows", "Chrome", "Windows", or a plain "Signed-in browser" when the agent string told us nothing. */
+  return br && os ? `${br} on ${os}` : br || os || "Signed-in browser";
+};
+---
+
+<AppShell title="Profile — CiteXL" active="profile" user={user}>
+  <div class="page-head">
+    <h1>Your profile</h1>
+    <p>How you appear to your team and how you sign in.</p>
+  </div>
+
+  {error && <div class="notice err" role="alert"><p>{error}</p></div>}
+  {notice && <div class="notice ok" role="status"><p>{notice}</p></div>}
+
+  {!a ? <div class="panel"><p>Your account could not be loaded. Try again in a moment.</p></div> : (
+    <>
+      <div class="panel">
+        <h3>Account</h3>
+        <form method="POST" class="pf-form">
+          <input type="hidden" name="action" value="profile" />
+          <div class="fld"><label for="pf-name">Name</label><input id="pf-name" name="name" type="text" value={a.user.name} autocomplete="name" /></div>
+          <div class="fld">
+            <label>Email</label>
+            <div class="pf-email"><span>{a.user.email}</span>{a.user.email_verified ? <span class="badge pass">Confirmed</span> : <span class="badge warn">Not confirmed</span>}</div>
+          </div>
+          <button class="btn" type="submit">Save</button>
+        </form>
+        {!a.user.email_verified && (
+          <form method="POST" class="pf-inline"><input type="hidden" name="action" value="resend" /><p class="pf-sub">Confirm your email to join your company's organisation automatically and to recover your account.</p><button class="btn btn-secondary btn-sm" type="submit">Send confirmation link</button></form>
+        )}
+      </div>
+
+      <div class="panel">
+        <h3>How you sign in</h3>
+        <ul class="pf-methods">
+          <li>
+            <div><b>Password</b><span class="pf-sub">{a.has_password ? "Set" : "Not set. You sign in with Google or Microsoft."}</span></div>
+          </li>
+          {providers.map((p) => (
+            <li>
+              <div><b>{p.label}</b><span class="pf-sub">{connected.has(p.id) ? `Connected${connected.get(p.id).email ? ` as ${connected.get(p.id).email}` : ""}` : "Not connected"}</span></div>
+              {connected.has(p.id) ? (
+                <form method="POST"><input type="hidden" name="action" value="disconnect" /><input type="hidden" name="provider" value={p.id} /><button class="btn btn-secondary btn-sm" type="submit">Disconnect</button></form>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+        {providers.some((p) => !connected.has(p.id)) && (
+          <div class="pf-connect"><ProviderButtons next="/app/profile" link={true} verb="Connect" divider={false} /></div>
+        )}
+
+        <details class="pf-pass" open={!a.has_password}>
+          <summary>{a.has_password ? "Change password" : "Set a password"}</summary>
+          <form method="POST" class="pf-form">
+            <input type="hidden" name="action" value="password" />
+            {a.has_password && <div class="fld"><label for="pf-cur">Current password</label><input id="pf-cur" name="currentPassword" type="password" autocomplete="current-password" required /></div>}
+            <div class="fld"><label for="pf-new">New password</label><input id="pf-new" name="newPassword" type="password" autocomplete="new-password" minlength="10" required /><span class="hint">At least 10 characters.</span></div>
+            <div class="fld"><label for="pf-conf">Confirm new password</label><input id="pf-conf" name="confirm" type="password" autocomplete="new-password" minlength="10" required /></div>
+            <button class="btn" type="submit">Save password</button>
+          </form>
+        </details>
+      </div>
+
+      <div class="panel" id="two-factor">
+        <h3>Two-factor sign-in {mfa.enabled ? <span class="badge pass">On</span> : <span class="badge">Off</span>}</h3>
+        {recoveryCodes && (
+          <div class="notice ok"><p><b>Save these recovery codes now.</b> Each works once if you lose your phone. They are not shown again.</p>
+            <pre style="margin:8px 0 0;font-size:14px;line-height:1.7">{recoveryCodes.join("\n")}</pre></div>
+        )}
+        {mfa.enabled ? (
+          <>
+            <p class="pf-sub">Signing in with a password also asks for a 6-digit code from your authenticator app. {mfa.recovery_left} recovery {mfa.recovery_left === 1 ? "code" : "codes"} left. Signing in with Google or Microsoft uses their own protection.</p>
+            <form method="POST" class="pf-inline">
+              <input type="hidden" name="action" value="mfa_disable" />
+              <div class="fld"><label for="mf-pw">Password</label><input id="mf-pw" name="password" type="password" autocomplete="current-password" /></div>
+              <div class="fld"><label for="mf-c">Code from the app</label><input id="mf-c" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" required /></div>
+              <button class="btn btn-secondary" type="submit">Turn off</button>
+            </form>
+          </>
+        ) : mfaSetup ? (
+          <>
+            <p class="pf-sub">Scan this with an authenticator app (Google Authenticator, 1Password, Authy), or type the key by hand. Then enter the 6-digit code to confirm.</p>
+            <div style="display:flex;gap:20px;align-items:center;flex-wrap:wrap"><div set:html={mfaSetup.qr_svg} style="width:192px;height:192px;background:#fff"></div><code style="overflow-wrap:anywhere">{mfaSetup.secret}</code></div>
+            <form method="POST" class="pf-inline" style="margin-top:12px">
+              <input type="hidden" name="action" value="mfa_enable" />
+              <div class="fld"><label for="mf-e">6-digit code</label><input id="mf-e" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" required autofocus /></div>
+              <button class="btn" type="submit">Confirm and turn on</button>
+            </form>
+          </>
+        ) : (
+          <>
+            <p class="pf-sub">Add a second step to signing in with a password: a 6-digit code from an authenticator app on your phone.</p>
+            <form method="POST" class="pf-inline"><input type="hidden" name="action" value="mfa_start" /><button class="btn btn-secondary" type="submit">Set up two-factor sign-in</button></form>
+          </>
+        )}
+      </div>
+
+      <div class="panel">
+        <h3>Where you are signed in</h3>
+        <ul class="pf-methods">
+          {(a.sessions || []).map((s) => (
+            <li>
+              <div><b>{device(s.user_agent)}{s.current && <span class="badge pass pf-now">This device</span>}</b><span class="pf-sub">Signed in {when(s.created_at)}</span></div>
+              {!s.current && <form method="POST"><input type="hidden" name="action" value="revoke" /><input type="hidden" name="handle" value={s.handle} /><button class="btn btn-secondary btn-sm" type="submit">Sign out</button></form>}
+            </li>
+          ))}
+        </ul>
+        {(a.sessions || []).length > 1 && (
+          <form method="POST" class="pf-inline"><input type="hidden" name="action" value="revoke" /><button class="btn btn-secondary btn-sm" type="submit">Sign out everywhere else</button></form>
+        )}
+      </div>
+      {user.role === "admin" && (
+        <div class="panel">
+          <h3>Platform administration</h3>
+          <p class="pf-sub">You also run CiteXL. The pages above and the left rail show your own organisation only; every client, the defaults for limits and caps, and platform settings are here.</p>
+          <p style="margin-top:10px"><a class="btn btn-secondary btn-sm" href="/admin">Open all clients</a></p>
+        </div>
+      )}
+    </>
+  )}
+</AppShell>
+
+<style>
+  .pf-form { display: grid; gap: 14px; max-width: 420px; }
+  .pf-email { display: flex; align-items: center; gap: 10px; height: 36px; }
+  .pf-inline { margin-top: 14px; display: grid; gap: 8px; justify-items: start; }
+  .pf-sub { display: block; color: var(--text-3); font-size: 12.5px; font-weight: 400; }
+  .pf-methods { list-style: none; margin: 0 0 14px; padding: 0; }
+  .pf-methods li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line-2); }
+  .pf-methods li:last-child { border-bottom: 0; }
+  .pf-methods b { display: block; font-size: 14px; }
+  .pf-now { margin-left: 8px; }
+  .pf-connect { max-width: 320px; margin-bottom: 14px; }
+  .pf-pass { margin-top: 6px; }
+  .pf-pass summary { cursor: pointer; color: var(--accent); font-size: 13.5px; font-weight: 500; margin-bottom: 12px; }
+</style>

@@ -1,0 +1,75 @@
+---
+export const prerender = false;
+import AppShell from "../../../layouts/AppShell.astro";
+import { backend, cookieOf } from "../../../lib/backend.js";
+
+/* One project (open-core): start a crawl and read the pages it found. A crawl runs in the background; follow it on the Activity page and
+   reload this page when it is done. The same data is available from GET /api/v1/projects/:id/pages. */
+const user = Astro.locals.user;
+const cookie = cookieOf(Astro.request);
+const { id } = Astro.params;
+const canAct = (user.org_role || "owner") !== "viewer";
+let error = "";
+let notice = Astro.url.searchParams.get("existed") === "1" ? "That website was already in this organisation, so it was opened instead of added again." : "";
+const msgOf = (r) => (typeof r.data?.error === "string" ? r.data.error : r.data?.error?.message) || "Something went wrong.";
+
+if (Astro.request.method === "POST" && canAct) {
+  const form = await Astro.request.formData();
+  const mode = String(form.get("mode") || "sampled") === "full" ? "full" : "sampled";
+  const r = await backend.post(`/api/v1/projects/${id}/crawl`, { mode }, cookie);
+  if (r.ok) notice = "The crawl is queued. Follow it on the Activity page, then reload this page."; else error = msgOf(r);
+}
+
+const projRes = await backend.get(`/api/projects/${id}`, cookie);
+if (projRes.status === 401) return Astro.redirect(`/login?next=/app/projects/${id}`);
+if (!projRes.ok) return Astro.redirect("/app");
+const project = projRes.data.project;
+const pagesRes = await backend.get(`/api/v1/projects/${id}/pages?limit=200`, cookie);
+const pages = pagesRes.ok ? pagesRes.data.pages || [] : [];
+const when = (t) => (t ? new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "");
+---
+
+<AppShell title={`${project.name} — CiteXL`} active="projects" user={user}>
+  <div class="page-head">
+    <h1>{project.name}</h1>
+    <p>{project.url}</p>
+  </div>
+
+  {error && <div class="notice err" role="alert"><p>{error}</p></div>}
+  {notice && <div class="notice ok" role="status"><p>{notice}</p></div>}
+
+  {canAct && (
+    <section class="panel">
+      <h2>Crawl this website</h2>
+      <p>A sampled crawl reads up to 60 pages. A full crawl reads up to 500.</p>
+      <form method="POST" style="display:flex;gap:10px;flex-wrap:wrap">
+        <button class="btn" type="submit" name="mode" value="sampled">Run a sampled crawl</button>
+        <button class="btn btn-secondary" type="submit" name="mode" value="full">Run a full crawl</button>
+      </form>
+    </section>
+  )}
+
+  <section class="panel">
+    <h2>Pages found <span class="count">{pages.length}</span></h2>
+    {pages.length === 0 ? <p>No pages yet. Run a crawl to fill this list.</p> : (
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr><th>Page</th><th>Title</th><th class="num">Status</th><th class="num">Words</th><th class="num">Crawled</th></tr></thead>
+          <tbody>
+            {pages.map((p) => (
+              <tr>
+                <td><a href={p.url} rel="noopener noreferrer" target="_blank">{p.url}</a></td>
+                <td>{p.title || "-"}</td>
+                <td class="num">{p.status ?? "-"}</td>
+                <td class="num">{p.word_count ?? "-"}</td>
+                <td class="num">{when(p.last_crawled)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )}
+  </section>
+
+  <p><a href="/app">Back to projects</a></p>
+</AppShell>

@@ -1,0 +1,242 @@
+---
+export const prerender = false;
+import AppShell from "../../layouts/AppShell.astro";
+import { backend, cookieOf } from "../../lib/backend.js";
+
+/* Integrations: how AI tools (over MCP) and automation tools reach this organisation's websites. It is about access only. The recommendations
+   is in the projects themselves. Owners and admins only. Path stays /app/settings for old links. */
+const user = Astro.locals.user;
+const cookie = cookieOf(Astro.request);
+const mayManage = user.role === "admin" || ["owner", "admin"].includes(user.org_role || "owner");
+if (!mayManage) return Astro.redirect("/app");
+
+let freshKey = null;
+let error = "";
+let notice = "";
+const msg = (r) => (typeof r.data?.error === "string" ? r.data.error : r.data?.error?.message) || "Something went wrong.";
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const action = String(form.get("action") || "");
+  if (action === "create") {
+    const created = await backend.post("/api/api-keys", { name: String(form.get("name") || "n8n automation"), scope: String(form.get("scope") || "read_write") }, cookie);
+    if (created.ok) freshKey = created.data.key; else error = msg(created);
+  } else if (action === "revoke") {
+    const r = await backend.post(`/api/api-keys/${String(form.get("id") || "")}/revoke`, {}, cookie);
+    if (r.ok) notice = "Key revoked. It stops working now."; else error = msg(r);
+  } else if (action === "access") {
+    const on = String(form.get("enabled")) === "1";
+    const r = await backend.post("/api/v1/integrations/access", { enabled: on }, cookie);
+    if (r.ok) notice = on ? "Access is on. Keys work again." : "Access is off. Every key is refused until you switch it back on."; else error = msg(r);
+  } else if (action === "project_access") {
+    const on = String(form.get("enabled")) === "1";
+    const r = await backend.post(`/api/v1/projects/${String(form.get("id") || "")}/api-access`, { enabled: on }, cookie);
+    if (r.ok) notice = `${r.data.name}: ${on ? "keys can reach it" : "hidden from keys"}.`; else error = msg(r);
+  }
+}
+
+const [ovRes, keysRes] = await Promise.all([backend.get("/api/v1/integrations", cookie), backend.get("/api/api-keys", cookie)]);
+if (ovRes.status === 401) return Astro.redirect("/login?next=/app/settings");
+const ov = ovRes.ok ? ovRes.data : null;
+const keys = keysRes.ok ? keysRes.data.keys : [];
+const activity = keysRes.ok ? keysRes.data.activity || [] : [];
+const proto = (Astro.request.headers.get("x-forwarded-proto") || Astro.url.protocol.replace(":", "")).split(",")[0].trim(); /* behind the host proxy the app itself sees http; the public address is https */
+const baseUrl = `${proto}://${Astro.url.host}`;
+const mcpUrl = `${baseUrl}${ov?.mcp?.path || "/api/v1/mcp"}`;
+const when = (t) => (t ? new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : null);
+const cmd = `claude mcp add --transport http citexl ${mcpUrl} --header "Authorization: Bearer YOUR_KEY"`;
+const activeKeys = keys.filter((k) => !k.revoked_at);
+---
+
+<AppShell title="Integrations — CiteXL" active="settings" user={user}>
+  <div class="page-head">
+    <h1>Integrations</h1>
+    <p>Connect an AI tool or an automation to your websites over MCP or the REST API. This page is only about who can reach them.</p>
+  </div>
+
+  {error && <div class="notice err" role="alert"><p>{error}</p></div>}
+  {notice && <div class="notice ok" role="status"><p>{notice}</p></div>}
+
+  {freshKey && (
+    <div class="panel ig-fresh">
+      <h3>Your new key</h3>
+      <p><b>Copy it now, it is not shown again.</b> Only a hash is stored, so it cannot be recovered. Use it as the YOUR_KEY below, or in n8n as a bearer token.</p>
+      <div class="ig-copy"><code id="fresh-key">{freshKey.key}</code><button class="btn btn-secondary btn-sm" type="button" data-copy="#fresh-key">Copy</button></div>
+    </div>
+  )}
+
+  {!ov ? <div class="panel"><p>Integrations could not be loaded. Try again in a moment.</p></div> : (
+    <>
+      <div class="panel">
+        <div class="ig-head">
+          <div>
+            <h3>Access for keys {ov.api_access ? <span class="badge pass">On</span> : <span class="badge warn">Off</span>}</h3>
+            <p class="ig-lead">{ov.api_access
+              ? "Connected tools can reach the websites switched on below. People signed in with a browser are not affected by any of these switches."
+              : "Every key is refused right now, so no connected tool can reach anything. People signed in with a browser are not affected."}</p>
+          </div>
+          <form method="POST">
+            <input type="hidden" name="action" value="access" />
+            <input type="hidden" name="enabled" value={ov.api_access ? "0" : "1"} />
+            <button class={ov.api_access ? "btn btn-secondary" : "btn"} type="submit">{ov.api_access ? "Switch off for everyone" : "Switch on"}</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3>AI tools (MCP) {ov.connected ? <span class="badge pass">Connected</span> : <span class="badge">Not connected</span>}</h3>
+        <p class="ig-lead">{ov.connected ? `A key was used ${when(ov.last_key_use_at)}.` : ov.last_key_use_at ? `No agent is connected at the moment. The last key use was ${when(ov.last_key_use_at)}.` : "No key has been used yet."} Any agent that speaks MCP gets {ov.mcp.tool_count} tools ({ov.mcp.write_tool_count} can change things, the rest only read).</p>
+        <ol class="ig-steps">
+          <li><b>Create a key</b> under API keys below and copy it.</li>
+          <li><b>Add CiteXL to your tool.</b> In Claude Code, run this command, replacing YOUR_KEY:
+            <div class="ig-copy"><code id="mcp-cmd">{cmd}</code><button class="btn btn-secondary btn-sm" type="button" data-copy="#mcp-cmd">Copy</button></div>
+          </li>
+          <li><b>Any other tool that supports MCP over HTTP</b> (an editor, a desktop assistant, your own agent): add a remote server with address <code>{mcpUrl}</code> and the header <code>Authorization: Bearer YOUR_KEY</code>.</li>
+        </ol>
+        <details class="ig-tools">
+          <summary>What a connected tool can do <span class="count">{ov.mcp.tool_count} tools</span></summary>
+          {ov.mcp.groups.map((g) => (
+            <div class="ig-group">
+              <h4>{g.group} <span class="count">{g.tools.length}</span></h4>
+              <ul>
+                {g.tools.map((t) => (
+                  <li class={t.available ? "" : "ig-off"}>
+                    <code>{t.tool}</code>
+                    <span>{t.summary}</span>
+                    {t.write && <span class="badge warn">Changes data</span>}
+                    {!t.available && <span class="badge">Off: {t.needs} is not enabled for your organisation</span>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </details>
+      </div>
+
+      <div class="panel">
+        <h3>n8n and other tools</h3>
+        <p class="ig-lead">Anything that can send a web request can use the same keys: n8n, Zapier, a script. Every screen in CiteXL is also an endpoint ({ov.rest.route_count} of them), described in the <a href={ov.rest.docs} target="_blank" rel="noopener">API reference</a>. Send the key as <code>Authorization: Bearer YOUR_KEY</code> to <code>{baseUrl}/api/v1</code>. In n8n, use an HTTP Request node, or the MCP Client node with the address above.</p>
+        <p class="hint">Long calls such as crawls start a job and return a job id: poll <code>/api/v1/jobs/:id</code> instead of waiting on the request.</p>
+        {ov.review_webhook && <p class="hint">Decisions on shared reviews are also sent to your webhook.</p>}
+      </div>
+
+      <div class="panel">
+        <h3>Websites keys can reach <span class="count">{ov.projects.length}</span></h3>
+        <p class="ig-lead">Turn a website off to hide it from every connected tool: it is not listed and not found by any key. It stays fully available to people.</p>
+        {ov.projects.length === 0 ? <p class="hint">No websites yet.</p> : (
+          <ul class="ig-sites">
+            {ov.projects.map((p) => (
+              <li>
+                <div><b>{p.name}</b><span class="hint">{String(p.url || "").replace(/^https?:\/\//, "").replace(/\/$/, "")}</span></div>
+                <div class="ig-site-act">
+                  {p.api_access ? <span class="badge pass">Reachable</span> : <span class="badge warn">Hidden from keys</span>}
+                  <form method="POST">
+                    <input type="hidden" name="action" value="project_access" />
+                    <input type="hidden" name="id" value={p.id} />
+                    <input type="hidden" name="enabled" value={p.api_access ? "0" : "1"} />
+                    <button class="btn btn-secondary btn-sm" type="submit">{p.api_access ? "Turn off" : "Turn on"}</button>
+                  </form>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div class="panel">
+        <h3>API keys <span class="count">{activeKeys.length}</span></h3>
+        <p class="ig-lead">A key acts for the whole organisation but reaches only the websites switched on above. Make one per tool so you can revoke one without breaking the others.</p>
+        <form method="POST" class="ig-new">
+          <input type="hidden" name="action" value="create" />
+          <div class="fld"><label for="name">Key name</label><input id="name" name="name" type="text" value="AI tool" maxlength="80" /></div>
+          <div class="fld">
+            <label for="scope">Access</label>
+            <select id="scope" name="scope">
+              <option value="read_write">Read &amp; write</option>
+              <option value="read">Read-only</option>
+            </select>
+          </div>
+          <button class="btn" type="submit">Create key</button>
+        </form>
+        {keys.length === 0 ? <p class="hint">No keys yet.</p> : (
+          <ul class="ig-sites">
+            {keys.map((k) => (
+              <li>
+                <div><b>{k.name}</b><span class="hint">geo_{k.key_prefix}… · {k.scope === "read" ? "Read-only" : "Read & write"} · created {new Date(k.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}{k.last_used_at ? ` · last used ${when(k.last_used_at)}` : " · never used"}</span></div>
+                <div class="ig-site-act">
+                  <span class={`badge ${k.scope === "read" ? "" : "warn"}`}>{k.scope === "read" ? "Read-only" : "Read & write"}</span>
+                  {k.revoked_at ? <span class="badge">Revoked</span> : (
+                    <form method="POST" onsubmit="return window.confirm('Revoke this key? Anything using it stops working.')"><input type="hidden" name="action" value="revoke" /><input type="hidden" name="id" value={k.id} /><button class="btn btn-secondary btn-sm" type="submit">Revoke</button></form>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div class="panel">
+        <h3>Recent changes made by keys <span class="count">{activity.length}</span></h3>
+        {activity.length === 0 ? <p class="hint">Nothing yet. Changes connected tools make appear here; reading data is not logged.</p> : (
+          <div class="table-wrap">
+            <table class="data">
+              <thead><tr><th>What</th><th>Website</th><th>Key</th><th class="num">When</th></tr></thead>
+              <tbody>
+                {activity.map((a) => (
+                  <tr>
+                    <td>{String(a.action).replace(/_/g, " ")}</td>
+                    <td>{a.project_name || "-"}</td>
+                    <td>{a.key_name || "-"}</td>
+                    <td class="num">{when(a.created_at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </>
+  )}
+</AppShell>
+
+<script>
+  document.querySelectorAll<HTMLElement>("[data-copy]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const el = document.querySelector(b.dataset.copy || "");
+      if (!el) return;
+      navigator.clipboard.writeText((el.textContent || "").trim()).then(() => {
+        b.textContent = "Copied";
+        setTimeout(() => (b.textContent = "Copy"), 1600);
+      });
+    });
+  });
+</script>
+
+<style>
+  .ig-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; flex-wrap: wrap; }
+  .ig-head h3 { margin-bottom: 6px; }
+  .ig-lead { margin: 0 0 14px; color: var(--text-2); max-width: 70ch; font-size: 14px; }
+  .ig-head .ig-lead { margin: 0; }
+  .ig-fresh { border-color: var(--accent); }
+  .ig-copy { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+  .ig-copy code { flex: 1; min-width: 260px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; font-size: 12.5px; overflow-wrap: anywhere; }
+  .ig-steps { margin: 0 0 14px; padding-left: 20px; display: grid; gap: 10px; font-size: 14px; color: var(--text-2); max-width: 78ch; }
+  .ig-steps b { color: var(--text); }
+  .ig-tools { margin-top: 6px; border-top: 1px solid var(--line-2); padding-top: 10px; }
+  .ig-tools summary { cursor: pointer; font-size: 14px; font-weight: 600; }
+  .ig-group h4 { margin: 16px 0 4px; font-size: 13px; color: var(--text-2); }
+  .ig-group ul { list-style: none; margin: 0; padding: 0; }
+  .ig-group li { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; padding: 7px 0; border-top: 1px solid var(--line-2); font-size: 13px; color: var(--text-2); }
+  .ig-group li code { font-size: 12.5px; color: var(--text); min-width: 190px; }
+  .ig-group li span:first-of-type { flex: 1; min-width: 220px; }
+  .ig-off { opacity: 0.6; }
+  .ig-sites { list-style: none; margin: 8px 0 0; padding: 0; }
+  .ig-sites li { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 12px 0; border-top: 1px solid var(--line-2); flex-wrap: wrap; }
+  .ig-sites li b { display: block; font-size: 14px; }
+  .ig-site-act { display: flex; align-items: center; gap: 10px; }
+  .ig-site-act form { margin: 0; }
+  .ig-new { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 8px; }
+  .ig-new .fld input, .ig-new .fld select { width: 220px; max-width: 100%; }
+  .hint { color: var(--text-3); font-size: 13px; }
+  .hint { display: block; }
+</style>
