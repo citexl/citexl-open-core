@@ -1,4 +1,4 @@
-import { query } from "../../db/index.js";
+import { query, one } from "../../db/index.js";
 import { hasMailer, sendMail } from "../../lib/mailer.js";
 import { renderEmail } from "../../lib/email-layout.js";
 import { logger } from "../core/logger.js";
@@ -125,8 +125,17 @@ export const TEMPLATES = {
     }),
 
   /* ----- billing ----- */
-  subscribed: ({ amountUsd, balanceUsd, billingUrl }) =>
-    renderEmail({
+  subscribed: ({ amountUsd, balanceUsd, billingUrl, planName }) =>
+    planName
+      ? renderEmail({
+          subject: `You are on the ${planName} plan`,
+          preheader: `We received ${usd(amountUsd)}.`,
+          heading: `Welcome to the ${planName} plan`,
+          paragraphs: [`We received your payment of **${usd(amountUsd)}**. The ${planName} plan is active now, with the limits and monthly credit it includes. Your credit balance is **${usd(balanceUsd)}**.`],
+          button: { label: "See your plan and usage", url: billingUrl },
+          reason: "You are getting this because you own this organisation.",
+        })
+      : renderEmail({
       subject: `Payment received: ${usd(amountUsd)} of credit added`,
       preheader: `Your balance is now ${usd(balanceUsd)}.`,
       heading: "Payment received",
@@ -135,13 +144,15 @@ export const TEMPLATES = {
       reason: "You are getting this because you own this organisation.",
     }),
 
-  payment_failed: ({ billingUrl }) =>
+  payment_failed: ({ billingUrl, subscription = false, graceDays = 7 }) =>
     renderEmail({
       subject: "Your payment did not go through",
-      preheader: "No credit was added.",
+      preheader: subscription ? `Update your card within ${graceDays} days to keep paid checks running.` : "No credit was added.",
       heading: "Your payment did not go through",
-      paragraphs: ["We could not take your last payment. No credit was added and nothing else has changed."],
-      button: { label: "Check the card or try again", url: billingUrl },
+      paragraphs: subscription
+        ? [`We could not take your last subscription payment. Your plan stays active and Stripe will try the card again. If it is not paid within **${graceDays} days**, paid checks (rank checks, AI answers and email lookups) pause until it is. Your data is not affected.`]
+        : ["We could not take your last payment. No credit was added and nothing else has changed."],
+      button: { label: subscription ? "Update the payment method" : "Check the card or try again", url: billingUrl },
       reason: "You are getting this because you own this organisation.",
     }),
 
@@ -162,6 +173,40 @@ export const TEMPLATES = {
       heading: "Your credit is running low",
       paragraphs: [`The credit balance of your organisation is **${usd(balanceUsd)}**, below the ${usd(thresholdUsd)} warning level. Paid jobs are refused once it runs out.`],
       button: { label: "Add credit", url: billingUrl },
+      reason: "You are getting this because you own this organisation.",
+    }),
+
+  /* A receipt for a paid invoice or a top-up. Sent to the owners (and one extra address) when invoice emails are on. */
+  invoice_paid: ({ amountUsd, number, description, hostedUrl, pdfUrl, billingUrl }) =>
+    renderEmail({
+      subject: `Receipt: ${usd(amountUsd)} paid`,
+      preheader: `Your payment of ${usd(amountUsd)} went through.`,
+      heading: "Payment received",
+      paragraphs: [
+        `We received **${usd(amountUsd)}**${description ? ` for ${description}` : ""}${number ? ` (invoice ${number})` : ""}. Thank you.`,
+        ...(pdfUrl ? [`PDF: ${pdfUrl}`] : []),
+      ],
+      button: { label: hostedUrl ? "View receipt" : "Open billing", url: hostedUrl || billingUrl },
+      reason: "You are getting this because invoice emails are on for this organisation. An owner can change that on the Billing page.",
+    }),
+
+  auto_reload_done: ({ amountUsd, balanceUsd, hostedUrl, billingUrl }) =>
+    renderEmail({
+      subject: `Credit topped up: ${usd(amountUsd)} added`,
+      preheader: `Your balance is now ${usd(balanceUsd)}.`,
+      heading: "Credit added automatically",
+      paragraphs: [`Your balance fell below your auto-reload level, so we charged the card on file **${usd(amountUsd)}**. The balance is now **${usd(balanceUsd)}**.`],
+      button: { label: hostedUrl ? "View receipt" : "Open billing", url: hostedUrl || billingUrl },
+      reason: "You are getting this because auto-reload is on for this organisation. An owner can change it on the Billing page.",
+    }),
+
+  auto_reload_failed: ({ reason, billingUrl }) =>
+    renderEmail({
+      subject: "Automatic top-up failed and was switched off",
+      preheader: "Paid jobs will be refused when your credit runs out.",
+      heading: "We could not top up your credit",
+      paragraphs: [`The automatic top-up was declined${reason ? `: ${reason}` : ""}. We switched auto-reload off so your card is not charged again. Paid jobs are refused once the credit runs out.`, "Update the card, then turn auto-reload on again."],
+      button: { label: "Update payment method", url: billingUrl },
       reason: "You are getting this because you own this organisation.",
     }),
 };
@@ -192,6 +237,23 @@ export async function sendLifecycleToOwners(orgId, kind, vars = {}) {
   if (!hasMailer()) return [];
   const results = [];
   for (const to of await ownerEmails(orgId)) results.push(await sendLifecycleEmail(kind, to, vars));
+  return results;
+}
+
+/** Who gets receipts: the owners plus the extra address, or nobody when the organisation turned invoice emails off. */
+export async function invoiceRecipients(orgId) {
+  const c = await one("SELECT invoice_emails_enabled, invoice_email_extra FROM customers WHERE org_id = $1", [orgId]);
+  if (c && c.invoice_emails_enabled === false) return [];
+  const list = await ownerEmails(orgId);
+  const extra = String(c?.invoice_email_extra || "").trim().toLowerCase();
+  if (extra && !list.map((e) => String(e).toLowerCase()).includes(extra)) list.push(extra);
+  return list;
+}
+
+export async function sendInvoiceEmail(orgId, kind, vars = {}) {
+  if (!hasMailer()) return [];
+  const results = [];
+  for (const to of await invoiceRecipients(orgId)) results.push(await sendLifecycleEmail(kind, to, vars));
   return results;
 }
 

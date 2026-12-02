@@ -12,6 +12,7 @@ const TEXT = {
   invite_invalid: "That invitation is no longer valid. Ask for a new one.",
   invite_mismatch: "That invitation was sent to a different email address. Sign in with the address it was sent to.",
   identity_taken: "That account is already connected to a different CiteXL account.",
+  signed_in_elsewhere: "You were signed out because this account signed in on another device. Each account can be used on one device at a time. Sign in again to continue here; that signs out the other device.",
   failed: "The sign-in did not work. Try again.",
 };
 

@@ -32,7 +32,7 @@ export function collectExternalLinks(pages, { host, maxUrls = 200 } = {}) {
     if (p.status < 200 || p.status >= 300) continue;
     for (const url of p.extra?.links?.external || []) {
       const h = hostOf(url);
-      if (!h || h === host || UNVERIFIABLE_HOSTS.test(h)) continue;
+      if (!h || h.replace(/^www\./, "") === String(host || "").replace(/^www\./, "") || UNVERIFIABLE_HOSTS.test(h)) continue;
       if (!found.has(url)) found.set(url, { url, sources: [], count: 0 });
       const entry = found.get(url);
       entry.count++;

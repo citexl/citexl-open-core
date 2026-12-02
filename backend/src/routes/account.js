@@ -27,7 +27,7 @@ accountRouter.get("/", async (req, res) => {
   try {
     const account = await getAccount(ctxOf(req));
     const current = handleOf(readSessionCookie(req) || "");
-    const sessions = (await query("SELECT id, created_at, expires_at, user_agent FROM sessions WHERE user_id = $1 AND expires_at > now() ORDER BY created_at DESC", [req.user.id])).map((s) => ({
+    const sessions = (await query("SELECT id, created_at, expires_at, user_agent FROM sessions WHERE user_id = $1 AND expires_at > now() AND ended_at IS NULL ORDER BY created_at DESC", [req.user.id])).map((s) => ({
       handle: handleOf(s.id),
       created_at: s.created_at,
       expires_at: s.expires_at,

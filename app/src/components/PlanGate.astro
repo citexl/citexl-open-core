@@ -1,0 +1,137 @@
+---
+/**
+ * PlanGate: two things every signed-in page gets.
+ *  1. A banner while a payment has failed: how long paid checks stay open, and the one action that fixes it (the owner updates the payment
+ *     method; anyone else is told to ask the owner). It shows only when billing is on and a payment failed.
+ *  2. A notice whenever an action is stopped by the plan (a plan limit, an overdue payment, no credit, the monthly spend cap), whichever
+ *     button started it, so a refused action never fails silently. It reads the typed 402 / 409 the backend answers with.
+ * Props: entitlements, when the page already loaded them; otherwise they are loaded here. A failure draws nothing.
+ */
+import { loadEntitlements } from "../lib/entitlements.js";
+import { backend, cookieOf } from "../lib/backend.js";
+interface Props { entitlements?: any }
+const given = Astro.props.entitlements;
+const e = given !== undefined ? given : Astro.locals.user ? await loadEntitlements(cookieOf(Astro.request)) : null;
+const past = e?.enforced ? e.past_due : null;
+const days = past?.days_left ?? 0;
+// The banners and pop-ups an admin set up for this plan (Platform > Plans and offers). Nothing while billing is off.
+let offers: any[] = [];
+if (e?.enforced) {
+  try { const r = await backend.get("/api/v1/billing/offers", cookieOf(Astro.request)); if (r.ok) offers = r.data.offers || []; } catch { offers = []; }
+}
+const banners = offers.filter((o) => o.kind === "banner").slice(0, 2);
+const popup = offers.find((o) => o.kind === "popup") || null;
+const hrefOf = (o: any) => o.cta_href || (o.cta_plan_id ? `/app/billing/plans?plan=${o.cta_plan_id}` : "/app/billing/plans");
+---
+
+{past?.past_due && (
+  <div class={`pg-banner${past.blocked ? " stop" : ""}`} role="alert">
+    <b>{past.blocked ? "Paid checks are paused." : "Your last payment did not go through."}</b>
+    <span>
+      {past.blocked
+        ? "The grace period has ended, so rank checks, AI answers and email lookups wait until the payment is fixed. Your data is not affected. "
+        : `Paid checks pause in ${days} day${days === 1 ? "" : "s"} if it is not paid. `}
+      {e.can_manage_billing ? "Update the payment method and everything resumes." : "Ask the organisation owner to update the payment method."}
+    </span>
+    {e.can_manage_billing && <a href="/app/billing">Update payment method</a>}
+  </div>
+)}
+
+{banners.map((o) => (
+  <div class="pg-offer" data-offer={o.id} role="region" aria-label="Offer">
+    <div><b>{o.title}</b>{o.body && <span> {o.body}</span>}{o.coupon && o.coupon_code && <span class="pg-code"> Use code <b>{o.coupon_code}</b>: {o.coupon}.</span>}</div>
+    <a href={hrefOf(o)}>{o.cta_label}</a>
+    {o.dismissible && <button type="button" data-offer-close aria-label="Close this offer">&times;</button>}
+  </div>
+))}
+
+{popup && (
+  <dialog class="pg-pop" data-offer={popup.id} aria-labelledby="pg-pop-t">
+    <h2 id="pg-pop-t">{popup.title}</h2>
+    {popup.body && <p>{popup.body}</p>}
+    {popup.coupon && popup.coupon_code && <p class="pg-code">Use code <b>{popup.coupon_code}</b>: {popup.coupon}.</p>}
+    <div class="pg-pop-act"><a class="btn" href={hrefOf(popup)}>{popup.cta_label}</a>{popup.dismissible && <button class="btn btn-secondary" type="button" data-offer-close>Not now</button>}</div>
+  </dialog>
+)}
+
+<script is:inline>
+  (function () {
+    if (window.__planGate) return;
+    window.__planGate = true;
+    var TITLES = { plan_limit: "Plan limit reached", payment_overdue: "Paid checks are paused", insufficient_credit: "Not enough credit", project_limit: "Website limit reached", member_limit: "People limit reached", over_monthly_cap: "Monthly spend cap reached" };
+    function show(code, message, limitKey) {
+      var host = document.getElementById("pg-toasts");
+      if (!host) { host = document.createElement("div"); host.id = "pg-toasts"; host.setAttribute("role", "region"); host.setAttribute("aria-label", "Plan notices"); document.body.appendChild(host); }
+      var el = document.createElement("div");
+      el.className = "pg-toast"; el.setAttribute("role", "alert");
+      var t = document.createElement("b"); t.textContent = TITLES[code] || "Not allowed on this plan";
+      var m = document.createElement("span"); m.textContent = message || "";
+      var a = document.createElement("a"); a.href = code === "payment_overdue" || code === "over_monthly_cap" ? "/app/billing" : "/app/billing/plans"; a.textContent = code === "payment_overdue" ? "Update payment method" : code === "over_monthly_cap" ? "See spend" : "See plans";
+      var x = document.createElement("button"); x.type = "button"; x.setAttribute("aria-label", "Dismiss"); x.textContent = "×"; x.onclick = function () { el.remove(); };
+      el.append(t, m, a, x); host.appendChild(el);
+      // A limit prompt the team wrote for this limit replaces the plain link with its own message and button.
+      if (limitKey) {
+        orig("/api/v1/billing/offers?kind=limit_prompt&limit_key=" + encodeURIComponent(limitKey), { credentials: "include" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+          var o = d && d.offers && d.offers[0]; if (!o) return;
+          t.textContent = o.title; if (o.body) m.textContent = o.body + (o.coupon_code ? " Use code " + o.coupon_code + ": " + o.coupon + "." : "");
+          a.textContent = o.cta_label; a.href = o.cta_href || (o.cta_plan_id ? "/app/billing/plans?plan=" + o.cta_plan_id : "/app/billing/plans");
+        }).catch(function () {});
+      }
+      while (host.children.length > 3) host.firstElementChild.remove();
+      setTimeout(function () { el.remove(); }, 12000);
+    }
+    // Offers: a banner stays closed once closed; a pop-up shows once per person on this browser.
+    var seen = function (id) { try { return localStorage.getItem("pg-offer-" + id) === "1"; } catch (e) { return false; } };
+    var mark = function (id) { try { localStorage.setItem("pg-offer-" + id, "1"); } catch (e) {} };
+    document.querySelectorAll(".pg-offer").forEach(function (el) { var id = el.getAttribute("data-offer"); if (seen(id)) { el.remove(); return; } var c = el.querySelector("[data-offer-close]"); if (c) c.onclick = function () { mark(id); el.remove(); }; });
+    var pop = document.querySelector("dialog.pg-pop");
+    if (pop) {
+      var pid = pop.getAttribute("data-offer");
+      var close = pop.querySelector("[data-offer-close]");
+      if (close) close.onclick = function () { mark(pid); pop.close(); };
+      pop.addEventListener("close", function () { mark(pid); });
+      // Never on top of another dialog (the first-run welcome, for one): it waits for a later page.
+      if (!seen(pid) && typeof pop.showModal === "function") setTimeout(function () { if (document.querySelector("dialog[open]")) return; try { pop.showModal(); } catch (e) {} }, 1500);
+    }
+    var orig = window.fetch.bind(window);
+    window.fetch = function () {
+      return orig.apply(null, arguments).then(function (res) {
+        if (res.status === 402 || res.status === 409) {
+          res.clone().json().then(function (b) {
+            var e = b && b.error;
+            var code = (e && typeof e === "object" ? (e.details && e.details.code) || e.code : b && b.code) || "";
+            var lk = (e && typeof e === "object" && e.details && e.details.limit_key) || (b && b.limit_key) || "";
+            var KEY_FOR = { project_limit: "websites", member_limit: "members" };
+            if (TITLES[code]) show(code, typeof e === "string" ? e : (e && e.message) || (b && b.message) || "", code === "plan_limit" ? lk : (KEY_FOR[code] || ""));
+          }).catch(function () {});
+        }
+        return res;
+      });
+    };
+  })();
+</script>
+
+<style is:global>
+  .pg-banner { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; margin: 0 0 16px; padding: 12px 16px; border: 1px solid #f0d9a4; border-left: 4px solid #d97706; background: #fdf5df; border-radius: 8px; font-size: 14px; line-height: 1.45; color: #5c4108; }
+  .pg-banner.stop { border-color: #f1c9c6; border-left-color: #d93025; background: #fdeeed; color: #7a1c15; }
+  .pg-banner a { margin-left: auto; font-weight: 650; color: #1c4fd8; text-decoration: none; white-space: nowrap; }
+  .pg-banner a:hover { text-decoration: underline; }
+  #pg-toasts { position: fixed; right: 16px; bottom: 16px; z-index: 1000; display: grid; gap: 8px; max-width: min(420px, calc(100vw - 32px)); }
+  .pg-toast { position: relative; display: grid; gap: 2px; padding: 12px 36px 12px 14px; background: #fff; border: 1px solid #f0d9a4; border-left: 4px solid #d97706; border-radius: 8px; box-shadow: 0 12px 32px -12px rgba(10, 23, 48, .3); font-size: 13.5px; line-height: 1.45; color: #1d2433; animation: pg-in .2s ease-out; }
+  .pg-toast b { font-size: 14px; }
+  .pg-toast a { font-weight: 650; color: #1c4fd8; text-decoration: none; width: fit-content; }
+  .pg-toast a:hover { text-decoration: underline; }
+  .pg-toast button { position: absolute; top: 6px; right: 8px; border: 0; background: none; font-size: 18px; line-height: 1; color: #6b7488; cursor: pointer; }
+  .pg-offer { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 16px; padding: 12px 16px; border: 1px solid #c9d8fb; border-left: 4px solid #1c4fd8; background: #eef3ff; border-radius: 8px; font-size: 14px; line-height: 1.45; color: #17315f; }
+  .pg-offer > div { flex: 1; min-width: 220px; }
+  .pg-offer a { font-weight: 650; color: #fff; background: #1c4fd8; padding: 7px 14px; border-radius: 6px; text-decoration: none; white-space: nowrap; }
+  .pg-offer button { border: 0; background: none; font-size: 20px; line-height: 1; color: #4a5b7a; cursor: pointer; }
+  .pg-code b { font-family: var(--mono, ui-monospace, monospace); }
+  .pg-pop { max-width: 440px; width: calc(100vw - 32px); border: 1px solid #dfe4ef; border-radius: 12px; padding: 24px; box-shadow: 0 30px 80px -20px rgba(10, 23, 48, .45); color: #17202b; }
+  .pg-pop::backdrop { background: rgba(10, 23, 48, .45); }
+  .pg-pop h2 { margin: 0 0 8px; font-size: 20px; letter-spacing: -0.02em; }
+  .pg-pop p { margin: 0 0 10px; line-height: 1.5; color: #46546a; }
+  .pg-pop-act { display: flex; gap: 10px; margin-top: 16px; }
+  @keyframes pg-in { from { opacity: 0; transform: translateY(6px); } }
+  @media (prefers-reduced-motion: reduce) { .pg-toast { animation: none; } }
+</style>

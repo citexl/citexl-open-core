@@ -1,5 +1,5 @@
 /* ==========================================================================
-   GEOLYTICS KIT (revamp, Nov 2026). Component classes for the shell and the shared pieces. docs/DESIGN_SYSTEM.md section 7.
+   CITEXL KIT (revamp, Nov 2026). Component classes for the shell and the shared pieces. docs/DESIGN_SYSTEM.md section 7.
    New classes are prefixed gx- (several short names such as .chip, .topbar and .icon are already used by older pages).
    Older shared classes (.card, .btn, table.data, .page-head) are NOT restyled here: they keep their look from ui.css and system.css.
    ========================================================================== */

@@ -16,6 +16,9 @@ const BODY = "#2a3647";
 const MUTED = "#66728a";
 const LINE = "#e6e9f0";
 const PAPER = "#f6f7fb";
+// The logo is a PNG on the public site (SVG does not show in Gmail or Outlook); EMAIL_LOGO_URL overrides it.
+const LOGO_URL = process.env.EMAIL_LOGO_URL || "https://www.citexl.com/brand/citexl-logo-email.png";
+const LOGO_LINK = "https://www.citexl.com";
 const FONT = "-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
 
 const appHome = (env = process.env) => String(env.APP_BASE_URL || env.ALLOWED_ORIGIN || "http://localhost:4321").replace(/\/+$/, "");
@@ -72,10 +75,7 @@ export function renderEmail(spec) {
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${PAPER}"><tr><td align="center" style="padding:32px 16px">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px">
     <tr><td style="padding:0 4px 16px">
-      <table role="presentation" cellpadding="0" cellspacing="0"><tr>
-        <td width="30" height="30" align="center" style="width:30px;height:30px;background:${INK};border-bottom:3px solid ${MARK_SOLID};background-image:${MARK_GRADIENT};background-repeat:no-repeat;background-size:100% 3px;background-position:bottom;font:700 17px/27px ${FONT};color:#ffffff">C</td>
-        <td style="padding-left:10px;font:700 20px/1 ${FONT};color:${INK};letter-spacing:-0.02em">Cite<span style="color:#9b72cb">XL</span></td>
-      </tr></table>
+      <a href="${LOGO_LINK}" style="text-decoration:none"><img src="${LOGO_URL}" width="132" height="45" alt="CiteXL" style="display:block;border:0;outline:none;width:132px;height:auto;font:700 20px/1 ${FONT};color:${INK}"></a>
     </td></tr>
     <tr><td style="background:#ffffff;border:1px solid ${LINE};border-top:3px solid ${BLUE};padding:28px 28px 20px">
       <h1 style="margin:0 0 16px;font:600 20px/1.3 ${FONT};color:${INK};letter-spacing:-0.01em">${inline(heading)}</h1>

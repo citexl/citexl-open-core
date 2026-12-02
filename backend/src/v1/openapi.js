@@ -113,7 +113,7 @@ export function buildOpenApi() {
     paths,
     components: {
       securitySchemes: {
-        bearerAuth: { type: "http", scheme: "bearer", bearerFormat: "geo_<prefix>_<secret>", description: "An organisation API key, sent as Authorization: Bearer geo_..." },
+        bearerAuth: { type: "http", scheme: "bearer", bearerFormat: "citexl_<prefix>_<secret>", description: "An organisation API key, sent as Authorization: Bearer citexl_..." },
       },
       schemas: {
         Error: {

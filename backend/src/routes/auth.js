@@ -7,6 +7,7 @@ import {
   setSessionCookie,
   clearSessionCookie,
   readSessionCookie,
+  endedReasonFor,
   createPasswordReset,
   checkPasswordResetToken,
   resetPassword,
@@ -14,7 +15,7 @@ import {
   checkSignupToken,
   completeSignup,
 } from "../lib/auth.js";
-import { one } from "../db/index.js";
+import { one, query } from "../db/index.js";
 import { mfaEnabled, checkMfaCode, makeChallenge, readChallenge, tooManyTries, noteFailure } from "../lib/mfa.js";
 import { sendAccountEmail, appUrl } from "../v1/billing/emails.js";
 import { beginLogin, finishLogin, listProviders, appBase, OidcError } from "../lib/oidc.js";
@@ -178,8 +179,19 @@ authRouter.post("/verify-email", async (req, res) => {
   }
 });
 
-authRouter.get("/me", (req, res) => {
-  res.json({ user: req.user });
+/** The owner of a new organisation has chosen a plan (or Free): stop sending them to the plan screen. */
+authRouter.post("/plan-chosen", async (req, res) => {
+  if (!req.user) return res.status(401).json({ error: "Sign in first." });
+  if (req.user.org_id && req.user.org_role === "owner") await query("UPDATE organizations SET settings = (settings - 'plan_pending') || '{\"plan_chosen\": true}'::jsonb WHERE id = $1", [req.user.org_id]);
+  res.json({ ok: true });
+});
+
+authRouter.get("/me", async (req, res) => {
+  if (req.user) return res.json({ user: req.user });
+  // No usable session: say why when the session was ended by signing in on another device, so the app can tell the person.
+  let session_ended = null;
+  try { session_ended = await endedReasonFor(readSessionCookie(req)); } catch { /* the plain answer is enough */ }
+  res.json({ user: null, ...(session_ended ? { session_ended } : {}) });
 });
 
 /**

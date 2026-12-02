@@ -2,11 +2,14 @@ import { z } from "zod";
 import { defineRoute } from "../core/registry.js";
 import { ApiError, unavailable, conflict, badRequest } from "../core/errors.js";
 import { getOrgCap, totalSpend } from "../core/usage.js";
-import { billingConfig, isExempt, isLowCredit, periodBounds, periodKey, validateTopup, listPlanCatalog, resolveSubscriptionPlan } from "../billing/pricing.js";
+import { billingConfig, isLowCredit, periodBounds, periodKey, validateTopup, listPlanCatalog, resolveSubscriptionPlan } from "../billing/pricing.js";
 import { ensureCustomer, ensureMonthlyGrant, reconcileUsage, creditBalance, freeCreditRemaining, getPlan, listInvoices, usageByDay, updateCustomer } from "../billing/credits.js";
 import { stripeConfigured, createCustomer, createCheckoutSession, createSubscriptionCheckoutSession, createPortalSession } from "../billing/stripe.js";
 import { requireAction } from "../billing/org.js";
-import { appUrl } from "../billing/emails.js";
+import { appUrl, invoiceRecipients } from "../billing/emails.js";
+import { autoReloadView, reloadedThisMonth, saveAutoReload } from "../billing/auto-reload.js";
+import { getEntitlements } from "../billing/entitlements.js";
+import { listPlans, resolvePlanForCheckout, validateCoupon, describeCoupon, offersFor } from "../billing/plans-db.js";
 import { query, one } from "../../db/index.js";
 
 /**
@@ -20,7 +23,8 @@ import { query, one } from "../../db/index.js";
  * With BILLING_ENABLED off, summary and usage still answer (enabled:false) and checkout and portal return 501 billing_disabled.
  */
 
-const billingActive = (ctx, cfg = billingConfig()) => cfg.enabled && !isExempt(ctx.orgId, cfg);
+import { orgIsExempt } from "../billing/exempt.js";
+const billingActive = async (ctx, cfg = billingConfig()) => cfg.enabled && !(await orgIsExempt(ctx.orgId, cfg));
 
 const disabled = () => unavailable("billing_disabled", "Billing is not switched on for this server.");
 
@@ -46,7 +50,7 @@ defineRoute({
     const cap = await getOrgCap(ctx.orgId);
     const topup = { configured: stripeConfigured(), min_usd: cfg.minTopupUsd, max_usd: cfg.maxTopupUsd };
     const pricing = { markup_pct: cfg.markupPct, free_credit_usd: cfg.freeCreditUsd, low_credit_usd: cfg.lowCreditUsd };
-    if (!billingActive(ctx, cfg)) {
+    if (!(await billingActive(ctx, cfg))) {
       return { enabled: false, plan: null, credit_balance_usd: null, free_credit_remaining_usd: null, period: periodBounds(), monthly_cap_usd: cap, status: "disabled", low_credit: false, spent_this_period_usd: null, pricing, topup, portal_available: false, cancel_at_period_end: false };
     }
     await ensureCustomer(ctx.orgId);
@@ -69,7 +73,21 @@ defineRoute({
       topup,
       portal_available: Boolean(customer.provider_customer_id),
       cancel_at_period_end: customer.cancel_at_period_end,
+      entitlements: await getEntitlements(ctx.orgId),
     };
+  },
+});
+
+defineRoute({
+  path: "/billing/entitlements",
+  tool: "get_entitlements",
+  group: "Billing",
+  summary: "What the organisation's plan allows and how much is used: websites, people, tracked keywords, AI answers and email lookups, with a limit of null where the plan does not limit it. enforced is false while billing is off. Readable by every member, so the app can disable what the plan does not allow.",
+  entity: "billing",
+  input: z.object({}),
+  async handler(ctx) {
+    const e = await getEntitlements(ctx.orgId);
+    return { ...e, can_manage_billing: Boolean(await requireAction(ctx, "billing.pay").then(() => true).catch(() => false)) };
   },
 });
 
@@ -82,22 +100,13 @@ defineRoute({
   input: z.object({}),
   async handler(ctx) {
     await requireAction(ctx, "billing.read");
-    const dbPlans = await query("SELECT id, name, description, monthly_price_usd, yearly_price_usd, monthly_free_credit_usd, monthly_cap_usd, limits FROM plans WHERE active = true ORDER BY sort_order, id").catch(() => []);
-    const catalog = listPlanCatalog();
-    const byId = new Map(dbPlans.map((r) => [r.id, r]));
-    const plans = catalog.map((c) => {
-      const db = byId.get(c.id);
-      return {
-        id: c.id,
-        name: db?.name || c.name,
-        description: db?.description || c.description,
-        monthly_price_usd: Number(db?.monthly_price_usd || 0) > 0 ? Number(db.monthly_price_usd) : c.monthly_price_usd,
-        yearly_price_usd: Number(db?.yearly_price_usd || 0) > 0 ? Number(db.yearly_price_usd) : c.yearly_price_usd,
-        monthly_free_credit_usd: db?.monthly_free_credit_usd != null ? Number(db.monthly_free_credit_usd) : c.monthly_free_credit_usd,
-        monthly_cap_usd: db?.monthly_cap_usd != null ? Number(db.monthly_cap_usd) : c.monthly_cap_usd,
-        limits: db?.limits && Object.keys(db.limits).length ? db.limits : c.limits,
-      };
-    });
+    // The plans an admin has made visible, as they are edited in the admin pages (price, trial, badge, features, limits).
+    // Free and pay as you go are not for sale here: they are where an organisation starts or tops up.
+    const plans = (await listPlans({ publicOnly: true })).filter((p) => !["free", "payg"].includes(p.id)).map((p) => ({
+      id: p.id, name: p.name, description: p.description, monthly_price_usd: p.monthly_price_usd, yearly_price_usd: p.yearly_price_usd,
+      monthly_free_credit_usd: p.monthly_free_credit_usd, monthly_cap_usd: p.monthly_cap_usd, limits: p.limits, trial_days: p.trial_days,
+      badge: p.badge, features: p.features, contact_sales: p.contact_sales, cta_href: p.cta_href, sort_order: p.sort_order,
+    }));
     return { configured: stripeConfigured(), plans };
   },
 });
@@ -112,9 +121,58 @@ defineRoute({
   async handler(ctx, { days }) {
     await requireAction(ctx, "billing.read");
     const cfg = billingConfig();
-    const out = await usageByDay(ctx.orgId, days, { ...cfg, enabled: billingActive(ctx, cfg) });
+    const out = await usageByDay(ctx.orgId, days, { ...cfg, enabled: await billingActive(ctx, cfg) });
     const totals = out.rows.reduce((t, r) => ({ vendor_cost_usd: t.vendor_cost_usd + r.vendor_cost_usd, billed_usd: t.billed_usd + r.billed_usd }), { vendor_cost_usd: 0, billed_usd: 0 });
     return { ...out, totals: { vendor_cost_usd: Math.round(totals.vendor_cost_usd * 1e6) / 1e6, billed_usd: Math.round(totals.billed_usd * 1e6) / 1e6 } };
+  },
+});
+
+defineRoute({
+  path: "/billing/settings",
+  tool: "get_billing_settings",
+  group: "Billing",
+  summary: "Automatic top-up (when it tops up, by how much, the monthly limit, what it has spent this month) and invoice emails (on or off, one extra address). Owners and admins read it.",
+  entity: "billing",
+  input: z.object({}),
+  async handler(ctx) {
+    await requireAction(ctx, "billing.read");
+    await ensureCustomer(ctx.orgId);
+    const c = await one("SELECT * FROM customers WHERE org_id = $1", [ctx.orgId]);
+    const paid = Boolean(c?.provider_subscription_id) && ["active", "past_due"].includes(c?.status);
+    return {
+      auto_reload: { ...autoReloadView(c, await reloadedThisMonth(ctx.orgId)), available: paid },
+      invoice_emails: { enabled: c?.invoice_emails_enabled !== false, extra_email: c?.invoice_email_extra || "", recipients: await invoiceRecipients(ctx.orgId) },
+    };
+  },
+});
+
+defineRoute({
+  method: "post",
+  path: "/billing/settings",
+  tool: "update_billing_settings",
+  group: "Billing",
+  summary: "Change automatic top-up and invoice emails. Owner only. Auto-reload charges the card on the paid plan when the balance falls below the chosen level, up to a monthly limit.",
+  entity: "billing",
+  input: z.object({
+    auto_reload: z.object({
+      enabled: z.boolean().optional(),
+      below_usd: z.coerce.number().optional(),
+      amount_usd: z.coerce.number().optional(),
+      monthly_cap_usd: z.coerce.number().optional(),
+    }).optional(),
+    invoice_emails: z.object({ enabled: z.boolean().optional(), extra_email: z.string().max(200).optional() }).optional(),
+  }),
+  async handler(ctx, { auto_reload, invoice_emails }) {
+    await requireAction(ctx, "billing.pay");
+    await ensureCustomer(ctx.orgId);
+    if (invoice_emails) {
+      const extra = invoice_emails.extra_email === undefined ? undefined : String(invoice_emails.extra_email).trim().toLowerCase();
+      if (extra && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(extra)) throw badRequest("That does not look like an email address.");
+      await updateCustomer(ctx.orgId, { invoice_emails_enabled: invoice_emails.enabled, invoice_email_extra: extra === undefined ? undefined : extra || null });
+    }
+    if (auto_reload) await saveAutoReload(ctx.orgId, auto_reload, billingConfig());
+    await ctx.audit({ action: "billing.settings_changed", entityType: "billing", entityId: ctx.orgId, after: { auto_reload: auto_reload || null, invoice_emails: invoice_emails || null } });
+    return { saved: true };
   },
 });
 
@@ -142,7 +200,7 @@ defineRoute({
   async handler(ctx, { amount_usd, return_path }) {
     const who = await requireAction(ctx, "billing.pay");
     const cfg = billingConfig();
-    if (!billingActive(ctx, cfg)) throw disabled();
+    if (!(await billingActive(ctx, cfg))) throw disabled();
     const check = validateTopup(amount_usd, cfg);
     if (!check.ok) throw badRequest(check.error);
     if (!stripeConfigured()) stripeData({ status: "not_configured", requires: ["STRIPE_SECRET_KEY"] });
@@ -171,22 +229,34 @@ defineRoute({
   path: "/billing/subscribe",
   tool: "create_subscription_checkout",
   group: "Billing",
-  summary: "Start a Stripe subscription Checkout for a CiteXL plan (starter, growth or scale, monthly or yearly). Owner only.",
+  summary: "Start a Stripe subscription Checkout for a CiteXL plan, monthly or yearly, from the plans an admin has set up. Applies the plan's free trial to an organisation that has not had one, and a coupon code when given. Owner only.",
   entity: "billing",
   input: z.object({
-    plan_id: z.enum(["starter", "growth", "scale"]),
+    plan_id: z.string().min(2).max(31),
     interval: z.enum(["month", "year"]).default("month"),
+    coupon_code: z.string().max(40).optional(),
     return_path: z.string().max(200).optional(),
   }),
-  async handler(ctx, { plan_id, interval, return_path }) {
+  async handler(ctx, { plan_id, interval, coupon_code, return_path }) {
     const who = await requireAction(ctx, "billing.pay");
     const cfg = billingConfig();
-    if (!billingActive(ctx, cfg)) throw disabled();
-    const resolved = resolveSubscriptionPlan(plan_id, interval);
-    if (!resolved.ok) throw badRequest(resolved.error);
+    if (!(await billingActive(ctx, cfg))) throw disabled();
+    const resolved = await resolvePlanForCheckout(plan_id, interval);
+    if (!resolved.ok) throw resolved.contact_sales ? conflict(resolved.error, { code: "contact_sales", cta_href: resolved.plan?.cta_href || null }) : badRequest(resolved.error);
+    // A code the customer typed must be valid for this organisation and plan; the reason is told back in words.
+    let coupon = null;
+    if (String(coupon_code || "").trim()) {
+      const checked = await validateCoupon(coupon_code, { orgId: ctx.orgId, planId: resolved.plan.id });
+      if (!checked.ok) throw badRequest(checked.error, { code: "coupon_invalid" });
+      coupon = checked.coupon;
+    }
     if (!stripeConfigured()) stripeData({ status: "not_configured", requires: ["STRIPE_SECRET_KEY"] });
 
     let customer = await ensureCustomer(ctx.orgId);
+    // One subscription per organisation. A second Checkout would bill twice, so a subscriber changes plan or cancels in the Stripe portal.
+    if (customer.provider_subscription_id && ["active", "past_due"].includes(customer.status)) {
+      throw conflict("This organisation already has a plan. Use Manage plan to change it or to update the payment method.", { code: "already_subscribed", use_portal: true, plan: customer.plan_id });
+    }
     const user = who.userId ? await one("SELECT email, name FROM users WHERE id = $1", [who.userId]) : null;
     if (!customer.provider_customer_id) {
       const created = stripeData(await createCustomer({ orgId: ctx.orgId, email: user?.email, name: ctx.orgName || undefined }));
@@ -204,6 +274,10 @@ defineRoute({
         interval: resolved.interval,
         unitAmountCents: resolved.unitAmountCents,
         priceId: resolved.priceId,
+        // One free trial per organisation, and not on top of a plan it already pays for.
+        trialDays: resolved.plan.trial_days > 0 && !customer.trial_used && !customer.provider_subscription_id ? resolved.plan.trial_days : 0,
+        promotionCodeId: coupon?.stripe_promotion_code_id || null,
+        couponId: coupon?.id || null,
         successUrl: appUrl(`${path}${sep}checkout=success&plan=${resolved.plan.id}`),
         cancelUrl: appUrl(`${path}${sep}checkout=cancelled`),
       })
@@ -223,7 +297,7 @@ defineRoute({
   input: z.object({ return_path: z.string().max(200).optional() }),
   async handler(ctx, { return_path }) {
     await requireAction(ctx, "billing.pay");
-    if (!billingActive(ctx)) throw disabled();
+    if (!(await billingActive(ctx))) throw disabled();
     if (!stripeConfigured()) stripeData({ status: "not_configured", requires: ["STRIPE_SECRET_KEY"] });
     const customer = await one("SELECT provider_customer_id FROM customers WHERE org_id = $1", [ctx.orgId]);
     if (!customer?.provider_customer_id) throw conflict("There is no billing account yet. It is created with your first payment.", { code: "no_billing_account" });
@@ -233,3 +307,33 @@ defineRoute({
   },
 });
 
+
+defineRoute({
+  path: "/billing/offers",
+  tool: "list_offers",
+  group: "Billing",
+  summary: "The banners, pop-ups and limit prompts an admin has set up that apply to this organisation's plan right now. Readable by every member. Empty while billing is off.",
+  entity: "billing",
+  input: z.object({ kind: z.enum(["banner", "popup", "limit_prompt"]).optional(), limit_key: z.enum(["websites", "members", "keywords", "ai_answers", "email_reveals"]).optional() }),
+  async handler(ctx, { kind, limit_key }) {
+    const e = await getEntitlements(ctx.orgId);
+    if (!e.enforced) return { offers: [] };
+    return { offers: await offersFor(ctx.orgId, { kind: kind || null, limitKey: limit_key || null, planId: e.plan.id }) };
+  },
+});
+
+defineRoute({
+  method: "post",
+  path: "/billing/coupon-check",
+  tool: "check_coupon",
+  group: "Billing",
+  summary: "Is a coupon code usable by this organisation for a plan, and what does it give? Owner only. Nothing is redeemed: that happens when Checkout completes.",
+  entity: "billing",
+  input: z.object({ code: z.string().min(1).max(40), plan_id: z.string().min(2).max(31) }),
+  async handler(ctx, { code, plan_id }) {
+    await requireAction(ctx, "billing.pay");
+    const checked = await validateCoupon(code, { orgId: ctx.orgId, planId: String(plan_id).toLowerCase() });
+    if (!checked.ok) return { valid: false, message: checked.error };
+    return { valid: true, code: checked.coupon.code, gives: describeCoupon(checked.coupon) };
+  },
+});

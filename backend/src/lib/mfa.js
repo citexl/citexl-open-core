@@ -5,7 +5,7 @@ import { encryptSecret, decryptSecret, secretKeyConfigured, SECRET_KEY_MESSAGE }
 
 /**
  * Two-factor sign-in with an authenticator app (TOTP, RFC 6238: 6 digits, 30 seconds, SHA-1, so any authenticator works).
- * The secret is stored encrypted (GEO_SECRET_KEY). Recovery codes are shown once and stored only as hashes. Signing in with Google or
+ * The secret is stored encrypted (CITEXL_SECRET_KEY). Recovery codes are shown once and stored only as hashes. Signing in with Google or
  * Microsoft is not asked for a code here: those providers have their own sign-in protection.
  */
 
@@ -40,7 +40,7 @@ export const mfaEnabled = async (userId) => Boolean((await one("SELECT 1 AS x FR
 
 /** Starts (or restarts) setup: a fresh secret that is not active until a code from the app is confirmed. */
 export async function startMfa(user) {
-  if (!secretKeyConfigured()) throw Object.assign(new Error("Two-factor sign-in needs GEO_SECRET_KEY on the server. " + SECRET_KEY_MESSAGE), { status: 503 });
+  if (!secretKeyConfigured()) throw Object.assign(new Error("Two-factor sign-in needs CITEXL_SECRET_KEY on the server. " + SECRET_KEY_MESSAGE), { status: 503 });
   if (await mfaEnabled(user.id)) throw Object.assign(new Error("Two-factor sign-in is already on. Turn it off first to set it up again."), { status: 409 });
   const secret = base32(crypto.randomBytes(20));
   await query(
@@ -82,7 +82,7 @@ export async function checkMfaCode(userId, code) {
 export const disableMfa = (userId) => query("DELETE FROM user_mfa WHERE user_id = $1", [userId]);
 
 /* ---- the short-lived "password was right, now the code" token ---- */
-const KEY = () => process.env.GEO_SECRET_KEY || (globalThis.__geoMfaKey ||= crypto.randomBytes(32).toString("hex"));
+const KEY = () => process.env.CITEXL_SECRET_KEY || (globalThis.__geoMfaKey ||= crypto.randomBytes(32).toString("hex"));
 export function makeChallenge(userId, ttlMs = 5 * 60 * 1000) {
   const body = Buffer.from(JSON.stringify({ u: userId, e: Date.now() + ttlMs })).toString("base64url");
   return `${body}.${crypto.createHmac("sha256", KEY()).update(body).digest("base64url")}`;

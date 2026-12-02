@@ -1,7 +1,8 @@
 import { getPool, query, one } from "../../db/index.js";
 import { ApiError } from "../core/errors.js";
 import { logger } from "../core/logger.js";
-import { billingConfig, isExempt, priceOf, freeCreditFor, splitDebit, coversEstimate, isLowCredit, periodKey, round6 } from "./pricing.js";
+import { orgIsExempt } from "./exempt.js";
+import { billingConfig, priceOf, freeCreditFor, splitDebit, coversEstimate, isLowCredit, periodKey, round6 } from "./pricing.js";
 import { sendLifecycleToOwners } from "./emails.js";
 
 /**
@@ -33,7 +34,7 @@ export async function ensureCustomer(orgId, { fromEventId = null } = {}) {
 
 export const getPlan = (planId) => one("SELECT * FROM plans WHERE id = $1", [planId]);
 
-const CUSTOMER_FIELDS = new Set(["plan_id", "provider_customer_id", "provider_subscription_id", "status", "current_period_start", "current_period_end", "cancel_at_period_end", "billing_email"]);
+const CUSTOMER_FIELDS = new Set(["plan_id", "provider_customer_id", "provider_subscription_id", "status", "current_period_start", "current_period_end", "cancel_at_period_end", "billing_email", "trial_ends_at", "trial_used", "auto_reload_enabled", "auto_reload_below_usd", "auto_reload_amount_usd", "auto_reload_monthly_cap_usd", "auto_reload_last_at", "auto_reload_last_error", "invoice_emails_enabled", "invoice_email_extra"]);
 
 /** Updates only the known customer columns. */
 export async function updateCustomer(orgId, patch) {
@@ -46,6 +47,9 @@ export async function updateCustomer(orgId, patch) {
     sets.push(`${k} = $${params.length}`);
   }
   if (!sets.length) return one("SELECT * FROM customers WHERE org_id = $1", [orgId]);
+  // The grace period for a failed payment runs from the first failure and ends when the customer is in good standing again.
+  if (patch.status === "past_due") sets.push("past_due_since = COALESCE(past_due_since, now())");
+  else if (patch.status !== undefined) sets.push("past_due_since = NULL");
   return one(`UPDATE customers SET ${sets.join(", ")}, updated_at = now() WHERE org_id = $1 RETURNING *`, params);
 }
 
@@ -158,13 +162,18 @@ export async function debitUsage({ orgId, usageEventId, connector, vendorCostUsd
     refType: "usage_event", refId: usageEventId, note,
     idempotencyKey: `usage:${usageEventId}`,
   });
-  if (!result.duplicate && isLowCredit(result.entry.balance_after, cfg)) await notifyLowCredit(orgId, result.entry.balance_after, cfg);
+  if (!result.duplicate) {
+    // Below the owner's auto-reload level: top up from the card on file. Only when that did not happen does a low balance warn the owners.
+    let reloaded = false;
+    try { reloaded = (await (await import("./auto-reload.js")).maybeAutoReload(orgId, result.entry.balance_after, cfg)).reloaded; } catch (err) { logger.warn({ err: err.message, orgId }, "billing: auto-reload check failed"); }
+    if (!reloaded && isLowCredit(result.entry.balance_after, cfg)) await notifyLowCredit(orgId, result.entry.balance_after, cfg);
+  }
   return { ...result, billed_usd: billed };
 }
 
 /** The hook core/usage.js calls after it records a usage event. Never throws: a billing fault must not lose the spend record. */
 export async function meterUsage({ orgId, usageEventId, connector, cost, at = null, note = null }, cfg = billingConfig()) {
-  if (!cfg.enabled || !orgId || usageEventId == null || isExempt(orgId, cfg) || !(Number(cost) > 0)) return null;
+  if (!cfg.enabled || !orgId || usageEventId == null || (await orgIsExempt(orgId, cfg)) || !(Number(cost) > 0)) return null;
   try {
     return await debitUsage({ orgId, usageEventId, connector, vendorCostUsd: Number(cost), at, note }, cfg);
   } catch (err) {
@@ -175,7 +184,7 @@ export async function meterUsage({ orgId, usageEventId, connector, cost, at = nu
 
 /** Debits any usage events the hook missed (after an outage, say). Returns how many were posted. */
 export async function reconcileUsage(orgId, { limit = 500, cfg = billingConfig() } = {}) {
-  if (!cfg.enabled || isExempt(orgId, cfg)) return 0;
+  if (!cfg.enabled || (await orgIsExempt(orgId, cfg))) return 0;
   await ensureCustomer(orgId);
   const missing = await query(
     `SELECT e.id, e.connector, e.cost, e.note, e.created_at
@@ -197,7 +206,7 @@ export async function reconcileUsage(orgId, { limit = 500, cfg = billingConfig()
 
 /** {ok, skipped?, balance, required, shortfall}. Skipped (ok) when billing is off, the org is exempt or the estimate is zero. */
 export async function checkCredit(orgId, vendorEstimateUsd, cfg = billingConfig()) {
-  if (!cfg.enabled || !orgId || isExempt(orgId, cfg) || !(Number(vendorEstimateUsd) > 0)) return { ok: true, skipped: true };
+  if (!cfg.enabled || !orgId || (await orgIsExempt(orgId, cfg)) || !(Number(vendorEstimateUsd) > 0)) return { ok: true, skipped: true };
   await ensureCustomer(orgId);
   await ensureMonthlyGrant(orgId, { cfg });
   return { skipped: false, ...coversEstimate(await creditBalance(orgId), vendorEstimateUsd, cfg) };

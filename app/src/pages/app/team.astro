@@ -2,6 +2,8 @@
 export const prerender = false;
 import AppShell from "../../layouts/AppShell.astro";
 import { backend, cookieOf } from "../../lib/backend.js";
+import { loadEntitlements, isFull } from "../../lib/entitlements.js";
+import PlanLimit from "../../components/ui/PlanLimit.astro";
 
 /* Team: who is in the organisation, what each person can do, which projects they reach, invitations, and switching between
    organisations. Plain forms (no client framework), like the Automation page: every change is a POST to the same address. */
@@ -108,6 +110,9 @@ if (teamRes.status === 401) return Astro.redirect("/login?next=/app/team");
 const team = teamRes.ok ? teamRes.data : null;
 const orgsRes = await backend.get("/api/v1/team/organisations", cookie);
 const orgs = orgsRes.ok ? orgsRes.data.organisations || [] : [];
+// What the plan allows: inviting is disabled, with the reason, once people plus open invitations fill the plan's people limit.
+const ent = await loadEntitlements(cookie);
+const membersFull = isFull(ent, "members");
 
 const yourRole = team?.your_role || "member";
 const isManager = yourRole === "owner" || yourRole === "admin";
@@ -318,7 +323,9 @@ const canRemove = (m) => !m.is_you && (isOwner || (yourRole === "admin" && (m.ro
         {canManage && (
           <div class="panel" data-tm-pane="people">
             <h3>Invite someone</h3>
+            {membersFull && <PlanLimit entitlements={ent} what="members" />}
             <form method="POST" class="tm-invite">
+              <fieldset class="pl-fs" disabled={membersFull}>
               <input type="hidden" name="action" value="invite" />
               <div class="tm-field tm-grow">
                 <label for="tm-email">Email address</label>
@@ -348,6 +355,7 @@ const canRemove = (m) => !m.is_you && (isOwner || (yourRole === "admin" && (m.ro
                 </fieldset>
               )}
               <button class="btn" type="submit">Send invitation</button>
+              </fieldset>
             </form>
           </div>
         )}

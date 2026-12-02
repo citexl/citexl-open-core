@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { taxEnabled } from "./pricing.js";
 
 /**
  * Stripe over plain fetch (no SDK), the way every other vendor here is called. TEST mode is assumed: use an sk_test_ key.
@@ -63,6 +64,18 @@ async function call(method, path, params, { fetch: fetchImpl = globalThis.fetch,
   }
 }
 
+export { call as stripeCall };
+
+/**
+ * Tax and billing address for Checkout, when Stripe Tax is switched on (BILLING_TAX_ENABLED=true and Stripe Tax enabled in the Stripe
+ * dashboard with the registrations, for example GST for India, added there). Asks for a billing address and an optional tax id, and lets
+ * Checkout write them back to the customer. Off by default so Checkout works before Stripe Tax is set up.
+ */
+export const taxFields = (customerId, env = process.env) =>
+  taxEnabled(env)
+    ? { automatic_tax: { enabled: true }, billing_address_collection: "required", tax_id_collection: { enabled: true }, ...(customerId ? { customer_update: { address: "auto", name: "auto" } } : {}) }
+    : {};
+
 export const createCustomer = ({ orgId, email, name }, deps) =>
   call("POST", "/customers", { email, name, metadata: { org_id: orgId } }, { ...deps, idempotencyKey: `customer-${orgId}` });
 
@@ -86,6 +99,7 @@ export function createCheckoutSession({ orgId, customerId, amountUsd, successUrl
       invoice_creation: { enabled: true },
       metadata: { org_id: orgId, amount_usd: (cents / 100).toFixed(2) },
       payment_intent_data: { metadata: { org_id: orgId } },
+      ...taxFields(customerId, deps?.env),
     },
     deps
   );
@@ -95,7 +109,7 @@ export function createCheckoutSession({ orgId, customerId, amountUsd, successUrl
  * Starts a recurring subscription Checkout Session for a CiteXL plan (`starter`, `growth`, `scale`).
  * Uses a pre-configured Stripe Price ID when provided, otherwise creates inline recurring `price_data`.
  */
-export function createSubscriptionCheckoutSession({ orgId, customerId, email, planId, planName, interval = "month", unitAmountCents, priceId = null, successUrl, cancelUrl }, deps) {
+export function createSubscriptionCheckoutSession({ orgId, customerId, email, planId, planName, interval = "month", unitAmountCents, priceId = null, successUrl, cancelUrl, trialDays = 0, promotionCodeId = null, couponId = null }, deps) {
   const recurringInterval = interval === "year" ? "year" : "month";
   const lineItem = priceId
     ? { quantity: 1, price: priceId }
@@ -118,15 +132,21 @@ export function createSubscriptionCheckoutSession({ orgId, customerId, email, pl
       success_url: successUrl,
       cancel_url: cancelUrl,
       line_items: [lineItem],
-      allow_promotion_codes: true,
-      metadata: { org_id: orgId, plan_id: planId, interval: recurringInterval },
-      subscription_data: { metadata: { org_id: orgId, plan_id: planId, interval: recurringInterval } },
+      // A code the customer entered is applied for them; otherwise Checkout offers its own box for a promotion code.
+      ...(promotionCodeId ? { discounts: [{ promotion_code: promotionCodeId }] } : { allow_promotion_codes: true }),
+      metadata: { org_id: orgId, plan_id: planId, interval: recurringInterval, ...(couponId ? { coupon_id: couponId } : {}) },
+      subscription_data: { metadata: { org_id: orgId, plan_id: planId, interval: recurringInterval, ...(couponId ? { coupon_id: couponId } : {}) }, ...(trialDays > 0 ? { trial_period_days: Math.round(trialDays) } : {}) },
+      ...taxFields(customerId, deps?.env),
     },
     deps
   );
 }
 
-export const createPortalSession = ({ customerId, returnUrl }, deps) => call("POST", "/billing_portal/sessions", { customer: customerId, return_url: returnUrl }, deps);
+/** The Stripe customer portal (payment method, invoices, plan change, cancel). STRIPE_PORTAL_CONFIGURATION is the configuration `npm run stripe:setup` creates. */
+export const createPortalSession = ({ customerId, returnUrl }, deps) => {
+  const configuration = String((deps?.env || process.env).STRIPE_PORTAL_CONFIGURATION || "").trim();
+  return call("POST", "/billing_portal/sessions", { customer: customerId, return_url: returnUrl, ...(configuration ? { configuration } : {}) }, deps);
+};
 
 export const cancelSubscription = (subscriptionId, deps) => call("DELETE", `/subscriptions/${encodeURIComponent(subscriptionId)}`, {}, deps);
 

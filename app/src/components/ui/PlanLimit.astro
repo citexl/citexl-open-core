@@ -1,0 +1,24 @@
+---
+/**
+ * PlanLimit: the one-line notice shown where a plan limit stops an action (the Add a website form, inviting someone). It says what the plan
+ * includes, and the next step: upgrade (for the owner) or ask the owner. The control it explains is disabled by the page, never hidden.
+ *
+ * Props: entitlements (from loadEntitlements), what ("websites" | "members").
+ */
+import { fullText } from "../../lib/entitlements.js";
+interface Props { entitlements: any; what: string }
+const { entitlements: e, what } = Astro.props;
+---
+
+<p class="pl-note" role="status">
+  {fullText(e, what)}
+  {e?.can_manage_billing && <a href="/app/billing/plans">See plans</a>}
+</p>
+
+<style is:global>
+  .pl-note { margin: 0 0 12px; padding: 10px 14px; border: 1px solid #f0d9a4; background: #fdf5df; border-radius: 8px; font-size: 13.5px; line-height: 1.45; color: #6b4a06; }
+  .pl-note a { margin-left: 6px; font-weight: 650; color: #1c4fd8; text-decoration: none; white-space: nowrap; }
+  .pl-note a:hover { text-decoration: underline; }
+  .pl-fs { display: contents; border: 0; padding: 0; margin: 0; min-width: 0; }
+  .pl-fs:disabled :is(input, select, button, textarea) { cursor: not-allowed; opacity: .55; }
+</style>

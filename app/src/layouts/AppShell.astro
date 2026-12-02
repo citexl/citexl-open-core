@@ -3,6 +3,7 @@ import "../styles/app.css";
 import "../styles/system.css";
 import { backend, cookieOf } from "../lib/backend.js";
 import NavLoading from "../components/NavLoading.astro";
+import PlanGate from "../components/PlanGate.astro";
 
 interface Props {
   title: string;
@@ -53,7 +54,7 @@ const groups = [
   },
   // Platform administration (every client) is not in the rail: it is a link on the Profile page, and the page itself is still /admin.
   ...(active === "admin"
-    ? [{ label: "Platform", items: [{ key: "admin", label: "All clients", href: "/admin", icon: "M4 21V5a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v16M14 9h5a1 1 0 0 1 1 1v11M8 8h2M8 12h2M8 16h2M4 21h16" }] }]
+    ? [{ label: "Platform", items: [{ key: "admin", label: "All clients", href: "/admin", icon: "M4 21V5a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v16M14 9h5a1 1 0 0 1 1 1v11M8 8h2M8 12h2M8 16h2M4 21h16" }, { key: "plans", label: "Plans and offers", href: "/admin/plans", icon: "M3 7h18v10H3zM3 11h18M7 15h3" }] }]
     : []),
 ];
 ---
@@ -115,6 +116,7 @@ const groups = [
         </nav>
 
         {isAdmin && active !== "admin" && <a class="ax-platform" href="/admin">Platform administration</a>}
+        <p class="ax-legal"><a href="https://www.citexl.com/privacy">Privacy</a> · <a href="https://www.citexl.com/cloud-terms">Terms</a> · <a href="https://www.citexl.com/acceptable-use">Acceptable use</a> · <a href="https://www.citexl.com/refund-policy">Refunds</a> · <a href="#cookie-settings">Cookie settings</a></p>
         <div class="ax-user">
           <a class="ax-user-link" href="/app/profile" title="Your profile" aria-current={active === "profile" ? "page" : undefined}>
             <span class="ax-avatar" aria-hidden="true">{initials}</span>
@@ -132,6 +134,7 @@ const groups = [
           {user.email_verified === false && (
             <div class="notice info ax-verify" role="status"><p>Confirm your email address. <a href="/app/profile">Send me the confirmation link</a></p></div>
           )}
+          <PlanGate />
           <slot />
         </div>
       </main>
@@ -246,4 +249,8 @@ const groups = [
     .ax-open .ax-scrim { display: block; position: fixed; inset: 0; z-index: 35; background: rgba(14, 26, 43, 0.4); }
     .ax-main { padding: 20px 16px 56px; }
   }
+
+  .ax-legal { margin: 0 14px 6px; font-size: 11.5px; line-height: 1.5; color: var(--text-3, #6b7488); }
+  .ax-legal a { color: inherit; text-decoration: none; }
+  .ax-legal a:hover { color: var(--accent, #1c4fd8); text-decoration: underline; }
 </style>

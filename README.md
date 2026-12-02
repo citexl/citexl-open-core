@@ -17,11 +17,11 @@ See `docs/ARCHITECTURE.md` for how the parts fit together.
 
 ```bash
 cp .env.example .env                       # the app: where the backend is
-cd backend && cp .env.example .env         # the backend: set DATABASE_URL (a PostgreSQL database) and GEO_SECRET_KEY
+cd backend && cp .env.example .env         # the backend: set DATABASE_URL (a PostgreSQL database) and CITEXL_SECRET_KEY
 npm install && npm start                   # the tables are created on first start
 cd ../app && npm install && npm run dev    # http://localhost:4321
 ```
 
 ## Licence
 
-See `LICENSE`. Credits for the work this project learned from are in `NOTICE` and `docs/THIRD_PARTY.md`.
+See `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES` for the licence and the third-party components.

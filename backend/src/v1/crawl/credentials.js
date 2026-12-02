@@ -5,7 +5,7 @@ import { hostOf } from "./extract.js";
 
 /**
  * Crawler credentials for gated sites (staging behind basic auth, a session cookie, a custom header).
- * One credential per project, stored AES-256-GCM encrypted in crawl_credentials (data/secrets.js, needs GEO_SECRET_KEY).
+ * One credential per project, stored AES-256-GCM encrypted in crawl_credentials (data/secrets.js, needs CITEXL_SECRET_KEY).
  * The headers are sent only to the credential's host: a redirect or a link to another host never receives them.
  * Nothing but `hint` (for example "alice:••••") is ever returned by the API.
  *
@@ -75,7 +75,7 @@ export async function loadCredentials(projectId, env = process.env) {
     const payload = JSON.parse(decryptSecret(row.secret_enc, env));
     return { kind: row.kind, host: row.host, headers: buildAuthHeaders(row.kind, payload) };
   } catch {
-    return null; // wrong or missing GEO_SECRET_KEY: crawl without credentials rather than fail
+    return null; // wrong or missing CITEXL_SECRET_KEY: crawl without credentials rather than fail
   }
 }
 

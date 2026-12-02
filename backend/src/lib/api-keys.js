@@ -8,7 +8,7 @@ import { query, one } from "../db/index.js";
  * stored — a key is a bearer credential, so treating it like a password means a
  * database leak does not hand over working automation access.
  *
- * Format: geo_<prefix>_<secret>. The prefix is stored in the clear so a key can
+ * Format: citexl_<prefix>_<secret>. The prefix is stored in the clear so a key can
  * be identified in a list without being reversible.
  */
 
@@ -24,7 +24,7 @@ export async function createApiKey(user, name = "n8n automation", scope = "read_
   const cleanScope = VALID_KEY_SCOPES.has(String(scope || "").trim()) ? String(scope).trim() : "read_write";
   const secret = crypto.randomBytes(24).toString("base64url");
   const prefix = crypto.randomBytes(4).toString("hex").slice(0, PREFIX_LEN);
-  const key = `geo_${prefix}_${secret}`;
+  const key = `citexl_${prefix}_${secret}`;
 
   const row = await one(
     `INSERT INTO api_keys (org_id, name, scope, key_hash, key_prefix, created_by)
@@ -59,7 +59,7 @@ export async function revokeApiKey(user, id) {
  * Returns null for anything missing, malformed, revoked or unknown.
  */
 export async function authenticateApiKey(authHeader) {
-  const match = /^Bearer\s+(geo_[A-Za-z0-9_-]+)$/i.exec(String(authHeader || "").trim());
+  const match = /^Bearer\s+(citexl_[A-Za-z0-9_-]+)$/i.exec(String(authHeader || "").trim());
   if (!match) return null;
 
   const row = await one(

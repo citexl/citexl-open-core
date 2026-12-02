@@ -1,4 +1,5 @@
 import { query, one } from "../db/index.js";
+import { newOrgSettings } from "./plan-step.js";
 import { findInvitation, invitationStatus, joinOrganisation, autoJoinByDomain } from "../v1/billing/org.js";
 
 /**
@@ -89,7 +90,7 @@ export async function signInWithIdentity(id) {
   } else {
     const label = id.name || id.email.split("@")[0];
     // No name was asked for, so the first screen after sign-in asks for one (organizations.settings.setup_pending, cleared by /organisation/setup).
-    const org = await one("INSERT INTO organizations (name, settings) VALUES ($1, '{\"setup_pending\": true}'::jsonb) RETURNING id", [`${label}'s workspace`]);
+    const org = await one("INSERT INTO organizations (name, settings) VALUES ($1, $2::jsonb) RETURNING id", [`${label}'s workspace`, newOrgSettings({ named: false })]);
     user = await one(
       `INSERT INTO users (org_id, email, name, password_hash, role, email_verified_at) VALUES ($1,$2,$3,$4,'owner', $5) RETURNING id, email, name, role, org_id`,
       [org.id, id.email, id.name, NO_PASSWORD, id.emailVerified ? new Date() : null]

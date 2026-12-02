@@ -7,7 +7,7 @@ import { buildMcpServer } from "./server.js";
 
 /**
  * D3: POST /api/v1/mcp, the streamable-HTTP MCP endpoint (stateless: one server and transport per request).
- * Authenticates the Authorization: Bearer geo_... header on every request through authenticateApiKey, like v1Auth, and answers a
+ * Authenticates the Authorization: Bearer citexl_... header on every request through authenticateApiKey, like v1Auth, and answers a
  * typed 401 otherwise. Only an API key is accepted here: a browser session cookie must not be able to drive tools.
  */
 
@@ -31,7 +31,7 @@ export function mountMcp(router) {
       logger.error({ err: err.message }, "mcp auth failed");
       return typed(res, 500, "internal_error", "Something went wrong on our side.");
     }
-    if (!key) return typed(res, 401, "unauthorized", "Missing or invalid API key. Send Authorization: Bearer geo_...");
+    if (!key) return typed(res, 401, "unauthorized", "Missing or invalid API key. Send Authorization: Bearer citexl_...");
     if (key.accessOff) return typed(res, 403, "forbidden", "API and MCP access is switched off for this organisation. An owner or admin can switch it on under Integrations.");
     const rl = checkApiKeyRateLimit(key.keyId);
     if (!rl.allowed) {

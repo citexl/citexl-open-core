@@ -1,8 +1,10 @@
 import crypto from "node:crypto";
+import { newOrgSettings, planStepOn } from "./plan-step.js";
+import { orgIsExempt } from "../v1/billing/exempt.js";
 import { serialize, parse } from "cookie";
 import { query, one } from "../db/index.js";
 
-const SESSION_COOKIE = "geo_session";
+const SESSION_COOKIE = "citexl_session";
 const SESSION_DAYS = 30;
 
 /* ---------- password hashing (scrypt, from node:crypto — no native deps) ---------- */
@@ -59,7 +61,41 @@ export async function createSession(userId, userAgent = null) {
     userAgent ? String(userAgent).slice(0, 300) : null,
   ]);
   await query("UPDATE users SET last_login_at = now() WHERE id = $1", [userId]);
+  await limitSessions(userId);
   return { id, expiresAt };
+}
+
+/** How many devices one account may be signed in on at once. MAX_SESSIONS_PER_USER (default 1; 0 means no limit). */
+export const maxSessions = (env = process.env) => {
+  const n = Number(env.MAX_SESSIONS_PER_USER);
+  return env.MAX_SESSIONS_PER_USER === undefined || env.MAX_SESSIONS_PER_USER === "" || !Number.isInteger(n) || n < 0 ? 1 : n;
+};
+
+/**
+ * One login, one device: a seat is a person, so a shared login would defeat the plan's people limit. Signing in ends the account's older
+ * sessions beyond the limit (the newest win). They are ended, not deleted, so the device that was signed out is told why instead of
+ * landing on a bare sign-in page. Platform staff (admins) are exempt: they work in several browsers on purpose.
+ */
+export async function limitSessions(userId, env = process.env) {
+  const max = maxSessions(env);
+  if (!max) return 0;
+  const u = await one("SELECT role, email FROM users WHERE id = $1", [userId]);
+  if (!u || u.role === "admin" || adminEmails().includes(String(u.email || "").toLowerCase())) return 0;
+  const ended = await query(
+    `UPDATE sessions SET ended_at = now(), ended_reason = 'signed_in_elsewhere'
+      WHERE user_id = $1 AND ended_at IS NULL
+        AND id NOT IN (SELECT id FROM sessions WHERE user_id = $1 AND ended_at IS NULL AND expires_at > now() ORDER BY created_at DESC LIMIT $2)
+      RETURNING id`,
+    [userId, max]
+  );
+  return ended.length;
+}
+
+/** Why a session that exists no longer works (for example "signed_in_elsewhere"), or null. */
+export async function endedReasonFor(sessionId) {
+  if (!sessionId) return null;
+  const row = await one("SELECT ended_reason FROM sessions WHERE id = $1 AND ended_at IS NOT NULL", [sessionId]);
+  return row?.ended_reason || null;
 }
 
 export async function destroySession(id) {
@@ -70,11 +106,11 @@ export async function destroySession(id) {
 export async function userForSession(sessionId) {
   if (!sessionId) return null;
   const row = await one(
-    `SELECT u.id, u.email, u.name, u.role, u.org_id, (u.email_verified_at IS NOT NULL) AS email_verified, o.name AS org_name, o.suspended_at AS org_suspended_at, (o.settings->>'setup_pending') = 'true' AS org_setup_pending, o.settings->>'logo_url' AS org_logo, o.settings->>'brand_color' AS org_brand
+    `SELECT u.id, u.email, u.name, u.role, u.org_id, (u.email_verified_at IS NOT NULL) AS email_verified, o.name AS org_name, o.suspended_at AS org_suspended_at, (o.settings->>'setup_pending') = 'true' AS org_setup_pending, (o.settings->>'plan_pending') = 'true' AS org_plan_pending, (o.settings->>'plan_chosen') = 'true' AS org_plan_chosen, EXISTS (SELECT 1 FROM customers c WHERE c.org_id = o.id AND (c.provider_subscription_id IS NOT NULL OR c.status <> 'free' OR c.trial_ends_at IS NOT NULL)) AS org_has_plan, o.settings->>'logo_url' AS org_logo, o.settings->>'brand_color' AS org_brand
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        LEFT JOIN organizations o ON o.id = u.org_id
-      WHERE s.id = $1 AND s.expires_at > now()`,
+      WHERE s.id = $1 AND s.expires_at > now() AND s.ended_at IS NULL`,
     [sessionId]
   );
   // ADMIN_EMAILS names the platform admins. It used to apply only when an account was created, so adding an email later did nothing for an
@@ -85,6 +121,12 @@ export async function userForSession(sessionId) {
   }
   if (row) {
     row.org_role = await orgRoleFor(row.org_id, row.id);
+    // A plan granted for a time (a partner, a pilot). Read on its own so a deployment without the grants table still signs people in.
+    if (!row.org_has_plan && row.org_id) {
+      try {
+        row.org_has_plan = Boolean(await one("SELECT 1 AS x FROM plan_grants g WHERE g.org_id = $1 AND g.revoked_at IS NULL AND g.ends_at > now() LIMIT 1", [row.org_id]));
+      } catch { /* the grants table is not installed */ }
+    }
     // Suspended in the organisation they were acting in: move them to another they can use, or hold them with no role at all.
     if (!row.org_role && row.org_id) {
       const other = await one(
@@ -99,6 +141,11 @@ export async function userForSession(sessionId) {
     row.org_suspended = Boolean(row.org_suspended_at);
     // Only the owner who has not yet named the organisation is held at the naming screen.
     row.org_setup_pending = Boolean(row.org_setup_pending) && row.org_role === "owner";
+    // A new organisation's owner picks a plan (Free included) once, right after naming it: held until they do (cleared by POST /api/auth/plan-chosen).
+    // An organisation that existed before plans has no plan at all: its owner is sent to the same screen the first time they open the app with billing on,
+    // until they choose (Free included), pay, or are given a plan. Platform admins and exempt organisations are never held.
+    const noPlanYet = planStepOn() && !row.org_plan_chosen && !row.org_has_plan && row.role !== "admin" && !(await orgIsExempt(row.org_id));
+    row.org_plan_pending = (Boolean(row.org_plan_pending) || noPlanYet) && row.org_role === "owner";
   }
   return row;
 }
@@ -254,7 +301,7 @@ export async function startSignup({ email, name, orgName }) {
   const label = String(name || "").trim() || emailCheck.value.split("@")[0];
   const made = await one(
     "INSERT INTO organizations (name, settings) VALUES ($1, $2::jsonb) RETURNING id",
-    [org || `${label}'s workspace`, org ? "{}" : '{"setup_pending": true}']
+    [org || `${label}'s workspace`, newOrgSettings({ named: Boolean(org) })]
   );
   const role = adminEmails().includes(emailCheck.value) ? "admin" : "owner";
   const user = await one(

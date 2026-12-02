@@ -15,17 +15,17 @@ import { runsJobs } from "./role.js";
  *  - The `jobs` table is the record the API shows (status, cost, attempts, result). pg-boss carries only the job id.
  *  - Every job has org id, connector, cost estimate and attempts. Every state change is written to audit_log.
  *  - Kill the process mid-run and the job resumes: pg-boss re-delivers an active job once it expires
- *    (GEO_JOB_EXPIRE_SECONDS, default 3600), and processJob() re-runs anything not yet in a terminal state.
+ *    (CITEXL_JOB_EXPIRE_SECONDS, default 3600), and processJob() re-runs anything not yet in a terminal state.
  *  - Over the monthly cap: the job is parked, not run, and is listed by GET /orgs/:id/usage.
  *  - A connector that is not configured resolves the job as `not_configured` at once. Honest, not a 500.
  */
 
 // One pg-boss queue per job kind, so only a process that registered a handler for that kind ever receives its jobs
 // (a replica or test process without the handler cannot take a job and fail it).
-const queueName = (kind) => `geolytics-${String(kind).replace(/[^A-Za-z0-9_-]/g, "_")}`;
+const queueName = (kind) => `citexl-${String(kind).replace(/[^A-Za-z0-9_-]/g, "_")}`;
 const workers = new Set();
 const readyQueues = new Set();
-const MAX_ATTEMPTS = Number(process.env.GEO_JOB_MAX_ATTEMPTS || 3);
+const MAX_ATTEMPTS = Number(process.env.CITEXL_JOB_MAX_ATTEMPTS || 3);
 const TERMINAL = new Set(["succeeded", "failed", "parked", "not_configured", "cancelled"]);
 // A vendor refusing the credentials, the model or a disabled API will refuse again: retrying only burns time and quota.
 const PERMANENT = /(400|401|403|404)|has not been used in project|is disabled|model_not_found|invalid api key|not valid|rejected the (credentials|api key)/i;
@@ -49,11 +49,11 @@ async function ensureQueue(kind) {
 }
 
 async function attachWorker(kind) {
-  // An API-only process (GEO_ROLE=api) queues jobs but never takes them; a worker process does the work.
+  // An API-only process (CITEXL_ROLE=api) queues jobs but never takes them; a worker process does the work.
   if (!boss || workers.has(kind) || !runsJobs()) return;
   workers.add(kind);
   const name = await ensureQueue(kind);
-  await boss.work(name, { localConcurrency: Number(process.env[`GEO_QUEUE_CONCURRENCY_${String(kind).toUpperCase().replace(/[^A-Z0-9]/g, "_")}`] || process.env.GEO_QUEUE_CONCURRENCY || 2) }, async (batch) => {
+  await boss.work(name, { localConcurrency: Number(process.env[`CITEXL_QUEUE_CONCURRENCY_${String(kind).toUpperCase().replace(/[^A-Z0-9]/g, "_")}`] || process.env.CITEXL_QUEUE_CONCURRENCY || 2) }, async (batch) => {
     for (const qjob of batch) await processJob(qjob.data.jobId);
   });
 }
@@ -85,9 +85,9 @@ export async function startQueue() {
   boss = new PgBoss({
     connectionString: url,
     ssl: url.includes("railway.internal") ? { rejectUnauthorized: false } : undefined,
-    application_name: "geolytics-queue",
+    application_name: "citexl-queue",
     // How often pg-boss looks for jobs whose worker died (their expiry has passed) and re-delivers them.
-    superviseIntervalSeconds: Number(process.env.GEO_QUEUE_SUPERVISE_SECONDS || 30),
+    superviseIntervalSeconds: Number(process.env.CITEXL_QUEUE_SUPERVISE_SECONDS || 30),
   });
   boss.on("error", (err) => logger.error({ err: err.message }, "pg-boss error"));
   await boss.start();
@@ -161,7 +161,7 @@ export async function enqueueJob(ctx, { kind, projectId = null, connector = null
       retryDelay: 5,
       retryBackoff: true,
       // Long jobs (a large crawl can take many minutes) must not expire while still working, or they run twice and are paid twice.
-      expireInSeconds: Number(process.env.GEO_JOB_EXPIRE_SECONDS || 3600),
+      expireInSeconds: Number(process.env.CITEXL_JOB_EXPIRE_SECONDS || 3600),
     });
   }
   const latest = await one("SELECT status FROM jobs WHERE id = $1", [row.id]);
@@ -259,7 +259,7 @@ export async function getJob(orgId, jobId) {
          FROM jobs WHERE org_id = $1 AND kind = $2 AND id <> $4`,
       [orgId, row.kind, row.created_at, row.id]
     ).catch(() => null);
-    if (q) queue = { running: q.running, ahead: q.ahead, concurrency: Number(process.env.GEO_QUEUE_CONCURRENCY || 2) };
+    if (q) queue = { running: q.running, ahead: q.ahead, concurrency: Number(process.env.CITEXL_QUEUE_CONCURRENCY || 2) };
   }
   return { ...row, cost_estimate: Number(row.cost_estimate), cost_actual: Number(row.cost_actual), queue };
 }

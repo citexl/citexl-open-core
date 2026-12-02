@@ -1,7 +1,9 @@
 import { one } from "../../db/index.js";
+import { billingConfig } from "../billing/pricing.js";
+import { orgIsExempt } from "../billing/exempt.js";
 
 /**
- * Crawl capacity and limit tiers by plan name (R5.5, after open-seo's capacity tiers). The numbers are placeholders the
+ * Crawl capacity and limit tiers by plan name. The numbers are placeholders the
  * owner will set; override any of them with CRAWL_TIERS_JSON (for example {"starter":{"maxPages":800}}).
  * Tiers apply to the resumable large crawl; the sampled (60) and full (500) modes keep their own fixed limits.
  *
@@ -30,7 +32,9 @@ export function loadTiers(env = process.env) {
 
 /** Plan name to tier name. Unknown or missing plans use CRAWL_DEFAULT_TIER (default "growth"). */
 export function tierNameFor(plan, tiers = loadTiers(), env = process.env) {
-  const key = String(plan || "").trim().toLowerCase();
+  const raw = String(plan || "").trim().toLowerCase();
+  // Plan ids and older tier names that are not tiers of their own: pay as you go crawls like Starter.
+  const key = { payg: "starter", standard: "starter" }[raw] || raw;
   if (key && tiers[key]) return key;
   const fallback = String(env.CRAWL_DEFAULT_TIER || "growth").toLowerCase();
   return tiers[fallback] ? fallback : "growth";
@@ -47,16 +51,19 @@ export function limitsFor({ plan = null, requestedMaxPages = null, env = process
 }
 
 /**
- * The organisation's plan name, from the billing tables when they exist (customers.plan joined to plans), else null.
+ * The crawl tier of the organisation's plan: the plan's own `crawl_tier` limit, else the plan id (customers.plan_id joined to plans).
+ * An organisation with no billing row yet is on the free tier once billing is on, and on the default tier while it is off.
  * Safe when billing is not installed: any error means "no plan" and the default tier applies.
  */
-export async function planNameForOrg(orgId) {
+export async function planNameForOrg(orgId, env = process.env) {
   try {
     const row = await one(
-      `SELECT COALESCE(pl.name, c.plan) AS name FROM customers c LEFT JOIN plans pl ON pl.id::text = c.plan::text WHERE c.org_id = $1 LIMIT 1`,
+      `SELECT COALESCE(NULLIF(pl.limits->>'crawl_tier', ''), pl.id) AS name FROM customers c JOIN plans pl ON pl.id = c.plan_id WHERE c.org_id = $1 LIMIT 1`,
       [orgId]
     );
-    return row?.name || null;
+    if (row?.name) return row.name;
+    const cfg = billingConfig(env);
+    return cfg.enabled && !(await orgIsExempt(orgId, cfg)) ? "free" : null;
   } catch {
     return null;
   }

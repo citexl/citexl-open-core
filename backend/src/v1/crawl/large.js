@@ -1,7 +1,7 @@
 import { query, one } from "../../db/index.js";
 import { foldFilterUrl, hostOf, pathOf, isCrawlableUrl } from "./extract.js";
 import { parseRobots, robotsAllows, crawlDelayFor } from "./sitemap.js";
-import { DEFAULTS, makeFetcher, fetchRecords, savePage, refreshLinkGraph, scanSite, startUrlOf } from "./crawler.js";
+import { DEFAULTS, makeFetcher, fetchRecords, savePage, refreshLinkGraph, scanSite, startUrlOf, resolveStart, failCrawlRun, bareHost } from "./crawler.js";
 import { limitsForOrg, limitsFor } from "./tiers.js";
 import { HostGate, effectiveDelayMs } from "./politeness.js";
 import { writeProgress } from "./progress.js";
@@ -41,16 +41,27 @@ async function seedFrontier(run, project, fetcher, host, start) {
 
 export async function crawlSlice({ project, runId = null, orgId, maxPages, log, fetchImpl = fetch, onProgress = null }) {
   const cfgBase = { ...DEFAULTS, fetchImpl };
-  const start = startUrlOf(project);
-  const host = hostOf(start);
+  let start = startUrlOf(project);
+  let host = hostOf(start);
   const fetcher = makeFetcher(cfgBase);
 
   let run = runId ? await one("SELECT * FROM crawl_runs WHERE id = $1 AND project_id = $2", [runId, project.id]) : null;
   let sitemap;
   if (!run) {
     run = await startRun(project, orgId, maxPages);
-    sitemap = await seedFrontier(run, project, fetcher, host, start);
+    try {
+      // The address the site really serves (apex to www, http to https) is where robots.txt, the sitemap and every page are read.
+      start = (await resolveStart(fetcher, start)).start;
+      host = hostOf(start);
+      sitemap = await seedFrontier(run, project, fetcher, host, start);
+    } catch (err) {
+      await failCrawlRun(run.id, err);
+      throw err;
+    }
   } else {
+    // A resumed run keeps the address it resolved when it started.
+    start = run.site?.homepage_url || start;
+    host = hostOf(start);
     // A slice that died mid-way left rows as 'fetching'; they are simply tried again.
     await query("UPDATE crawl_frontier SET status = 'pending' WHERE run_id = $1 AND status = 'fetching'", [run.id]);
     const site = run.site || {};
@@ -63,7 +74,7 @@ export async function crawlSlice({ project, runId = null, orgId, maxPages, log, 
   const sliceMs = Number(cfg.slice_ms) || 45000;
 
   // robots.txt every slice (small), so a policy change is honoured; Crawl-delay raises the gap between requests to this host.
-  const robotsRes = await fetcher.get(`${new URL(start).origin}/robots.txt`, { allow: (u) => hostOf(u) === host });
+  const robotsRes = await fetcher.get(`${new URL(start).origin}/robots.txt`, { allow: (u) => bareHost(hostOf(u)) === bareHost(host) });
   const parsedRobots = parseRobots(robotsRes.final?.status === 200 ? robotsRes.final.body : "");
   const gate = new HostGate({ minDelayMs: effectiveDelayMs(cfg.min_delay_ms ?? 150, crawlDelayFor(parsedRobots, cfgBase.userAgent) ?? null) });
 

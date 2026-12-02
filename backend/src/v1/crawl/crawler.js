@@ -27,6 +27,47 @@ export function startUrlOf(project, override) {
   return norm;
 }
 
+/** example.com and www.example.com are the same site: a redirect between them is followed, not treated as leaving the site. */
+export const bareHost = (h) => String(h || "").toLowerCase().replace(/^www\./, "");
+export const sameSite = (a, b) => {
+  const x = hostOf(a) ?? String(a || "").toLowerCase();
+  const y = hostOf(b) ?? String(b || "").toLowerCase();
+  return Boolean(x && y) && bareHost(x) === bareHost(y);
+};
+
+/** The crawl cannot start because the site cannot be read. `code` is stable for the app; `message` is written for the person who owns the site. */
+export class CrawlProblem extends Error {
+  constructor(code, message, detail = {}) {
+    super(message);
+    this.name = "CrawlProblem";
+    this.code = code;
+    this.detail = detail;
+  }
+}
+
+/**
+ * Fetches the start URL first, following redirects between the apex and www host (and http to https), and returns the address the site
+ * really serves. The crawl then runs on that address: robots.txt, the sitemap and the page walk all use it. Throws a CrawlProblem when the
+ * start page cannot be read: unreachable, refused, an HTTP error, a redirect loop, or a redirect to a different website.
+ */
+export async function resolveStart(fetcher, start) {
+  const got = await fetcher.get(start, { allow: (u) => sameSite(u, start) });
+  const origin = (u) => { try { return new URL(u).origin; } catch { return u; } };
+  if (!got.final) {
+    if (got.note === "redirect_off_host") {
+      const to = origin(got.finalUrl);
+      throw new CrawlProblem("redirects_elsewhere", `${start} redirects to ${to}, which is a different website. Change the project address to ${to} and run the audit again.`, { from: start, to: got.finalUrl });
+    }
+    if (got.note === "too_many_redirects") throw new CrawlProblem("redirect_loop", `${start} redirects too many times without reaching a page. Check the redirect rules on the site.`, { from: start });
+    throw new CrawlProblem("bad_redirect", `${start} redirects to an address we cannot read. Check the redirect rules on the site.`, { from: start });
+  }
+  const { status, error } = got.final;
+  if (status == null) throw new CrawlProblem("unreachable", `We could not connect to ${origin(got.finalUrl)}${error ? ` (${error})` : ""}. Check the address and that the site is online, then run the audit again.`, { url: got.finalUrl, error: error || null });
+  if (status >= 200 && status < 300) return { start: got.finalUrl, redirected: got.hops.length > 0, hops: got.hops.map((h) => ({ url: h.url, status: h.status, location: h.location })) };
+  if (status === 401 || status === 403 || status === 429) throw new CrawlProblem("blocked", `${origin(got.finalUrl)} refused our crawler (HTTP ${status}). Allow the CiteXLBot user agent in your firewall or bot protection, then run the audit again.`, { url: got.finalUrl, status });
+  throw new CrawlProblem("http_error", `${got.finalUrl} answered HTTP ${status}, so there is no page to read. Fix the address or the page and run the audit again.`, { url: got.finalUrl, status });
+}
+
 /** fetch with manual redirects (max hops), a timeout, and the crawler's user agent. Never throws. */
 export function makeFetcher({ fetchImpl = fetch, timeoutMs, userAgent, maxHops, maxBytes, render = null }) {
   async function once(url) {
@@ -78,7 +119,7 @@ export function makeFetcher({ fetchImpl = fetch, timeoutMs, userAgent, maxHops, 
 
 /** One fetch sequence as page records: a row per redirect hop, plus the final response. */
 export async function fetchRecords(fetcher, url, host) {
-  const got = await fetcher.get(url, { allow: (u) => hostOf(u) === host });
+  const got = await fetcher.get(url, { allow: (u) => bareHost(hostOf(u)) === bareHost(host) });
   const records = got.hops.map((hop, i) => ({
     url: hop.url,
     status: hop.status,
@@ -209,7 +250,7 @@ async function homeUrlFor(project) {
 
 export async function scanSite(fetcher, start, host, cfg) {
   const origin = new URL(start).origin;
-  const sameHost = (u) => hostOf(u) === host;
+  const sameHost = (u) => bareHost(hostOf(u)) === bareHost(host);
   const getText = async (u) => {
     const g = await fetcher.get(u, { allow: sameHost });
     return { status: g.final?.status ?? 0, body: g.final?.body || "", headers: g.final?.headers || {} };
@@ -244,14 +285,18 @@ export async function scanSite(fetcher, start, host, cfg) {
  */
 export async function crawlProject({ project, mode = "sampled", maxPages, url, jobId = null, log, ...rest }) {
   const cfg = { ...DEFAULTS, ...defined(rest) };
-  const start = startUrlOf(project, url);
-  const host = hostOf(start);
+  let start = startUrlOf(project, url);
+  let host = hostOf(start);
   const cap = Math.max(1, Number(maxPages) || (mode === "full" ? cfg.fullMax : cfg.sampledMax));
   const run = await one("INSERT INTO crawl_runs (project_id, job_id, mode, status) VALUES ($1,$2,$3,'running') RETURNING *", [project.id, jobId, mode]);
   const t0 = Date.now();
   const fetcher = makeFetcher(cfg);
 
   try {
+    // The address the site really serves (apex to www, http to https) is where robots.txt, the sitemap and the page walk happen.
+    const resolved = await resolveStart(fetcher, start);
+    start = resolved.start;
+    host = hostOf(start);
     const { parsedRobots, sitemapEntries, site } = await scanSite(fetcher, start, host, cfg);
     const sitemap = new Map(sitemapEntries.map((e) => [e.url, e.lastmod]));
     const deadline = t0 + cfg.timeBudgetMs;
@@ -339,9 +384,15 @@ export async function crawlProject({ project, mode = "sampled", maxPages, url, j
     log?.info(`crawl finished: ${saved.size} pages`, { crawl_run_id: run.id, ...finalStats });
     return { crawl_run_id: run.id, pages: saved.size, stats: finalStats, site };
   } catch (err) {
-    await query("UPDATE crawl_runs SET status = 'failed', error = $2, finished_at = now() WHERE id = $1", [run.id, err.message]);
+    await failCrawlRun(run.id, err);
     throw err;
   }
+}
+
+/** Marks a crawl run failed. A CrawlProblem keeps its stable code and detail so the app can show what to do about it. */
+export async function failCrawlRun(runId, err) {
+  const site = err instanceof CrawlProblem ? JSON.stringify({ start_problem: { code: err.code, message: err.message, ...err.detail } }) : null;
+  await query("UPDATE crawl_runs SET status = 'failed', error = $2, site = COALESCE($3::jsonb, site), finished_at = now() WHERE id = $1", [runId, String(err.message).slice(0, 500), site]);
 }
 
 /** Fetches only `url` (and any redirect hops), upserts and snapshots it, refreshes the link graph. No crawl_runs row. */
@@ -349,7 +400,7 @@ export async function crawlSingleUrl({ project, url, log, ...rest }) {
   const cfg = { ...DEFAULTS, ...defined(rest) };
   const start = startUrlOf(project);
   const target = normalizeUrl(url, start);
-  if (!target || hostOf(target) !== hostOf(start)) throw badRequest("URL must be on the project's host.");
+  if (!target || !sameSite(target, start)) throw badRequest("URL must be on the project's host.");
   const fetcher = makeFetcher(cfg);
   const records = await fetchRecords(fetcher, target, hostOf(start));
   let primary = null;

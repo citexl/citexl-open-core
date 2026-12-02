@@ -1,16 +1,8 @@
 CiteXL Open Core
-Copyright (c) 2026 Techdome Solutions Private Limited
+Copyright 2026 Techdome Solutions Private Limited
 
-This product includes ideas and layouts learned from the following open-source projects. No source code from either project is
-included or executed. See docs/THIRD_PARTY.md for the credits in full.
+This product includes software developed by Techdome Solutions
+Private Limited.
 
-Limelit Open (https://github.com/limelit-co/open)
-  Licensed under the Apache License, Version 2.0.
-  Used as a reference for ideas only: the shape of a tool result that carries its sample size, and dashboard design ideas.
-  Changes: everything here is written in Node.js and PostgreSQL, in our own words and code. The Go runtime, SQLite storage and the
-  one-brand-per-instance design were not taken.
-
-OpenSEO (https://github.com/every-app/open-seo)
-  Licensed under the MIT License. Copyright (c) 2026 Ben Senescu.
-  Used as a reference for: the layout of the app, the organisation and billing structure, and the shape of the MCP tool surface.
-  No OpenSEO source file has been copied. If any file is copied in the future, the MIT notice must be kept in that file.
+Third-party components included in this distribution, and their
+licences, are listed in THIRD_PARTY_NOTICES.

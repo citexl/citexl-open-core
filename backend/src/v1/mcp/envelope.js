@@ -6,8 +6,7 @@
  * object as JSON. A model reads the summary first and the figures second; a client that parses the JSON splits at the first
  * blank line (splitEnvelope). REST returns the same object unchanged, so REST and MCP agree on every field.
  *
- * Idea taken from Limelit Open's result envelope (docs/tools.md: window_days, n, low_n, caption on every metric tool) and
- * OpenSEO's text budget on tool output (src/server/mcp/formatters.ts, MIT); the code here is our own.
+ * Every metric tool result carries window_days, n, low_n and a caption, so the sample size is always stated.
  *
  * Metric tools share these fields (metricFields):
  *   window_days  the window the figures cover

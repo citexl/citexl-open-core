@@ -1,9 +1,9 @@
 import { query, one } from "../../db/index.js";
 import { verifySignature, webhookConfigured } from "./stripe.js";
 import { postLedger, updateCustomer, orgForProviderCustomer, ensureMonthlyGrant, creditBalance, getPlan } from "./credits.js";
-import { sendLifecycleToOwners } from "./emails.js";
-import { periodKey, SUBSCRIPTION_PLANS } from "./pricing.js";
-import { setLimits } from "../core/limits.js";
+import { sendLifecycleToOwners, sendInvoiceEmail, appUrl } from "./emails.js";
+import { periodKey, SUBSCRIPTION_PLANS, planFromStripePrice, graceDays } from "./pricing.js";
+import { listPlans, recordRedemption } from "./plans-db.js";
 import { setOrgCap } from "../core/usage.js";
 
 /**
@@ -49,13 +49,8 @@ async function upsertInvoice(orgId, { providerInvoiceId, number = null, status =
 async function applyPlanEntitlements(orgId, planId) {
   const row = (await getPlan(planId)) || SUBSCRIPTION_PLANS[planId];
   if (!row) return;
-  const limits = row.limits || {};
-  if (limits.max_projects !== undefined || limits.max_members !== undefined) {
-    await setLimits(orgId, {
-      ...(limits.max_projects !== undefined ? { max_projects: limits.max_projects } : {}),
-      ...(limits.max_members !== undefined ? { max_members: limits.max_members } : {}),
-    });
-  }
+  // Websites and people follow the plan itself (core/limits.js reads the plan an organisation is on), so editing a plan reaches everyone on it.
+  // Only the monthly spend cap is set here, as a starting value an owner can change.
   if (Number(row.monthly_cap_usd) > 0) await setOrgCap(orgId, Number(row.monthly_cap_usd));
 }
 
@@ -79,6 +74,8 @@ async function creditCheckout(session) {
       billing_email: session.customer_details?.email || session.customer_email || undefined,
     });
     await applyPlanEntitlements(orgId, plan.id);
+    // A coupon used at checkout is counted once, against the organisation.
+    await recordRedemption(session.metadata?.coupon_id, orgId, plan.id, session.subscription).catch(() => {});
     await ensureMonthlyGrant(orgId);
     const amountUsd = Number.isFinite(Number(session.amount_total)) ? Number(session.amount_total) / 100 : 0;
     if (session.invoice || amountUsd > 0) {
@@ -89,7 +86,7 @@ async function creditCheckout(session) {
         description: `CiteXL ${plan.name} subscription`,
       });
     }
-    await sendLifecycleToOwners(orgId, "subscribed", { amountUsd, balanceUsd: await creditBalance(orgId) });
+    await sendLifecycleToOwners(orgId, "subscribed", { amountUsd, balanceUsd: await creditBalance(orgId), planName: plan.name });
     return { action: "subscription_activated", org_id: orgId, plan_id: plan.id };
   }
   if (session.mode && session.mode !== "payment") return { action: "ignored", reason: `mode_${session.mode}`, org_id: orgId };
@@ -104,15 +101,21 @@ async function creditCheckout(session) {
     orgId, kind: "topup", amountUsd, period: periodKey(), refType: "checkout_session", refId: session.id,
     idempotencyKey: `topup:${session.id}`, note: `Top-up of $${amountUsd.toFixed(2)}`,
   });
-  await updateCustomer(orgId, { provider_customer_id: session.customer || undefined, plan_id: "payg", status: "active", billing_email: session.customer_details?.email || session.customer_email || undefined });
+  // A top-up adds credit; it never changes a subscriber's plan or hides a failed subscription payment. Only an organisation that is not
+  // subscribed becomes "pay as you go".
+  const current = await one("SELECT plan_id, status, provider_subscription_id FROM customers WHERE org_id = $1", [orgId]);
+  const subscribed = Boolean(current?.provider_subscription_id) && ["active", "past_due"].includes(current?.status);
+  await updateCustomer(orgId, { provider_customer_id: session.customer || undefined, ...(subscribed ? {} : { plan_id: "payg", status: "active" }), billing_email: session.customer_details?.email || session.customer_email || undefined });
   await upsertInvoice(orgId, { providerInvoiceId: session.invoice || `session:${session.id}`, status: "paid", amountUsd, description: `Credit top-up of $${amountUsd.toFixed(2)}` });
   if (!duplicate) await sendLifecycleToOwners(orgId, "subscribed", { amountUsd, balanceUsd: entry.balance_after });
   return { action: duplicate ? "topup_already_applied" : "topup_credited", org_id: orgId, amount_usd: amountUsd };
 }
 
 async function markPastDue(orgId) {
+  const before = await one("SELECT status, provider_subscription_id FROM customers WHERE org_id = $1", [orgId]);
   await updateCustomer(orgId, { status: "past_due" });
-  await sendLifecycleToOwners(orgId, "payment_failed", {});
+  // Told once per failure, not at every retry Stripe makes.
+  if (before?.status !== "past_due") await sendLifecycleToOwners(orgId, "payment_failed", { subscription: Boolean(before?.provider_subscription_id), graceDays: graceDays() });
 }
 
 export async function applyStripeEvent(event) {
@@ -144,23 +147,38 @@ export async function applyStripeEvent(event) {
         currency: obj.currency || "usd", hostedUrl: obj.hosted_invoice_url || null, pdfUrl: obj.invoice_pdf || null,
         periodStart: fromUnix(obj.period_start), periodEnd: fromUnix(obj.period_end),
       });
+      // A paid invoice ends a failed-payment period: the customer is in good standing again and paid work resumes.
+      const standing = await one("SELECT status FROM customers WHERE org_id = $1", [orgId]);
+      if (standing?.status === "past_due" && (Number(obj.amount_due) === 0 || obj.status === "paid")) await updateCustomer(orgId, { status: "active" });
+      // A receipt for a payment that took money (a free trial's $0 invoice is not one). Owners, plus an extra address, unless switched off.
+      const paidUsd = (Number(obj.amount_paid) || 0) / 100;
+      if (paidUsd > 0) await sendInvoiceEmail(orgId, "invoice_paid", { amountUsd: paidUsd, number: obj.number || null, description: obj.lines?.data?.[0]?.description || null, hostedUrl: obj.hosted_invoice_url || null, pdfUrl: obj.invoice_pdf || null, billingUrl: appUrl("/app/billing") });
       return { action: "invoice_recorded", org_id: orgId };
     }
 
+    case "customer.subscription.created":
     case "customer.subscription.updated": {
       const orgId = await orgForProviderCustomer(obj.customer);
       if (!orgId) return { action: "ignored", reason: "unknown_customer" };
-      const rawPlan = String(obj.metadata?.plan_id || "").trim().toLowerCase();
+      // The plan comes from the price that is on the subscription now, so a change made in the Stripe customer portal is followed.
+      // The plan_id written at checkout is only the fallback, because the portal does not change it.
+      const item = obj.items?.data?.[0] || null;
+      const fromPrice = planFromStripePrice(item?.price, process.env, await listPlans({ all: true }));
+      const rawPlan = String(fromPrice?.plan_id || obj.metadata?.plan_id || "").trim().toLowerCase();
       const validPlan = rawPlan && ((await getPlan(rawPlan)) || SUBSCRIPTION_PLANS[rawPlan]) ? rawPlan : undefined;
       const nextStatus = SUBSCRIPTION_STATUS[obj.status] || "active";
+      const before = await one("SELECT plan_id, status FROM customers WHERE org_id = $1", [orgId]);
       await updateCustomer(orgId, {
         ...(validPlan ? { plan_id: validPlan } : {}),
         provider_subscription_id: obj.id, status: nextStatus,
-        current_period_start: fromUnix(obj.current_period_start), current_period_end: fromUnix(obj.current_period_end),
+        // Newer Stripe API versions report the period on the subscription item, older ones on the subscription.
+        current_period_start: fromUnix(obj.current_period_start ?? item?.current_period_start), current_period_end: fromUnix(obj.current_period_end ?? item?.current_period_end),
         cancel_at_period_end: Boolean(obj.cancel_at_period_end),
+        // A trial: when it ends, and that this organisation has had its one.
+        ...(obj.trial_end ? { trial_ends_at: fromUnix(obj.trial_end), trial_used: true } : {}),
       });
-      if (validPlan && nextStatus === "active") await applyPlanEntitlements(orgId, validPlan);
-      return { action: "subscription_synced", org_id: orgId };
+      if (validPlan && nextStatus === "active" && (before?.plan_id !== validPlan || before?.status !== "active")) await applyPlanEntitlements(orgId, validPlan);
+      return { action: "subscription_synced", org_id: orgId, plan_id: validPlan || null };
     }
 
     case "customer.subscription.deleted": {

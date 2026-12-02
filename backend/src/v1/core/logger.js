@@ -7,7 +7,7 @@ import { query } from "../../db/index.js";
  */
 export const logger = pino({
   level: process.env.LOG_LEVEL || "info",
-  base: { service: "geolytics-backend" },
+  base: { service: "citexl-backend" },
   timestamp: pino.stdTimeFunctions.isoTime,
 });
 

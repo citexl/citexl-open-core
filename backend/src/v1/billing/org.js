@@ -481,7 +481,7 @@ export async function exportAccount(ctx) {
   const who = await roleOf(ctx);
   const user = await one("SELECT id, email, name, created_at, email_verified_at FROM users WHERE id = $1", [userId]);
   const out = {
-    format: "geolytics-account-export",
+    format: "citexl-account-export",
     version: 1,
     exported_at: new Date().toISOString(),
     user,

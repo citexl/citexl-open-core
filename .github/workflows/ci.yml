@@ -34,7 +34,7 @@ jobs:
         working-directory: backend
         env:
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/citexl
-          GEO_SECRET_KEY: ci-only-key
+          CITEXL_SECRET_KEY: ci-only-key
           PORT: "4322"
         run: |
           node src/server.js &

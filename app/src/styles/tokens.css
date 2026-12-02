@@ -1,4 +1,4 @@
-/* GEOLYTICS TOKENS (revamp, Nov 2026). docs/DESIGN_SYSTEM.md is the reference.
+/* CITEXL TOKENS (revamp, Nov 2026). docs/DESIGN_SYSTEM.md is the reference.
    Adds only NEW names: the data colour registry, status washes, spacing and the new components' values. Loaded after system.css, it does not change
    any existing token (--bg, --ink, --brand, fonts), so pages not yet migrated look exactly as before. Single light theme. */
 

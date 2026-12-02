@@ -2,23 +2,23 @@ import crypto from "node:crypto";
 import { badRequest } from "../core/errors.js";
 
 /**
- * AES-256-GCM for secrets the platform stores, for example the settings of a sign-in provider. The key comes from GEO_SECRET_KEY and is
- * stretched with scrypt, so a short passphrase still yields a 32-byte key. With no GEO_SECRET_KEY nothing is stored.
+ * AES-256-GCM for secrets the platform stores, for example the settings of a sign-in provider. The key comes from CITEXL_SECRET_KEY and is
+ * stretched with scrypt, so a short passphrase still yields a 32-byte key. With no CITEXL_SECRET_KEY nothing is stored.
  * Format: v1.<iv>.<tag>.<ciphertext>, each base64url.
  */
-const SALT = "geolytics-connection-secrets-v1";
+const SALT = "citexl-connection-secrets-v1";
 const keyCache = new Map();
 
-export const SECRET_KEY_MESSAGE = "GEO_SECRET_KEY is required to store connection secrets";
+export const SECRET_KEY_MESSAGE = "CITEXL_SECRET_KEY is required to store connection secrets";
 
 function keyFrom(env) {
-  const secret = env.GEO_SECRET_KEY;
+  const secret = env.CITEXL_SECRET_KEY;
   if (!secret) throw badRequest(SECRET_KEY_MESSAGE);
   if (!keyCache.has(secret)) keyCache.set(secret, crypto.scryptSync(secret, SALT, 32));
   return keyCache.get(secret);
 }
 
-export const secretKeyConfigured = (env = process.env) => Boolean(env.GEO_SECRET_KEY);
+export const secretKeyConfigured = (env = process.env) => Boolean(env.CITEXL_SECRET_KEY);
 
 export function encryptSecret(plain, env = process.env) {
   const key = keyFrom(env);

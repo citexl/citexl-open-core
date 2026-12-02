@@ -17,9 +17,28 @@ export async function getLimits(orgId) {
     one("SELECT count(*)::int AS n FROM org_members WHERE org_id = $1 AND disabled_at IS NULL", [orgId]),
     one("SELECT count(*)::int AS n FROM org_invitations WHERE org_id = $1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > now()", [orgId]),
   ]);
+  // A plan granted to this organisation for a time (a partner, a pilot) lifts these two limits to that plan's, while the grant lasts.
+  // Billing off, or no grants table yet, means no grant.
+  let grant = null;
+  try {
+    grant = await one(
+      `SELECT p.limits FROM plan_grants g JOIN plans p ON p.id = g.plan_id
+        WHERE g.org_id = $1 AND g.revoked_at IS NULL AND g.starts_at <= now() AND g.ends_at > now() ORDER BY p.sort_order DESC LIMIT 1`,
+      [orgId]
+    );
+  } catch { /* the plans tables are not installed */ }
+  // The limit of the plan the organisation is on (edited in Platform > Plans), used when an admin has not set one for this organisation.
+  // A plan that does not name a number leaves the platform default in force.
+  let planLimits = null;
+  try {
+    planLimits = (await one("SELECT pl.limits FROM customers c JOIN plans pl ON pl.id = c.plan_id WHERE c.org_id = $1", [orgId]))?.limits || null;
+  } catch { /* the plans tables are not installed */ }
+  const fromPlan = (k) => (planLimits && planLimits[k] !== undefined && planLimits[k] !== null ? Number(planLimits[k]) : undefined);
+  // A plan that names no number for it does not limit it (null); otherwise the grant only ever raises the limit.
+  const more = (own, granted) => (!grant ? own : granted === undefined ? null : own === null || own === undefined ? own : Math.max(own, granted));
   return {
-    max_projects: row?.max_projects ?? defaults.max_projects,
-    max_members: row?.max_members ?? defaults.max_members,
+    max_projects: more(row?.max_projects ?? fromPlan("max_projects") ?? defaults.max_projects, grant?.limits?.max_projects),
+    max_members: more(row?.max_members ?? fromPlan("max_members") ?? defaults.max_members, grant?.limits?.max_members),
     own_max_projects: row?.max_projects ?? null,
     own_max_members: row?.max_members ?? null,
     default_max_projects: defaults.max_projects,

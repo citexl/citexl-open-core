@@ -162,7 +162,7 @@ const activeKeys = keys.filter((k) => !k.revoked_at);
           <ul class="ig-sites">
             {keys.map((k) => (
               <li>
-                <div><b>{k.name}</b><span class="hint">geo_{k.key_prefix}… · {k.scope === "read" ? "Read-only" : "Read & write"} · created {new Date(k.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}{k.last_used_at ? ` · last used ${when(k.last_used_at)}` : " · never used"}</span></div>
+                <div><b>{k.name}</b><span class="hint">citexl_{k.key_prefix}… · {k.scope === "read" ? "Read-only" : "Read & write"} · created {new Date(k.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}{k.last_used_at ? ` · last used ${when(k.last_used_at)}` : " · never used"}</span></div>
                 <div class="ig-site-act">
                   <span class={`badge ${k.scope === "read" ? "" : "warn"}`}>{k.scope === "read" ? "Read-only" : "Read & write"}</span>
                   {k.revoked_at ? <span class="badge">Revoked</span> : (

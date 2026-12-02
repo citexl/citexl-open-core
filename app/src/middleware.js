@@ -29,10 +29,11 @@ export const onRequest = defineMiddleware(async (context, next) => {
   context.locals.user = null;
 
   const cookie = cookieOf(context.request);
+  let sessionEnded = "";
   if (cookie) {
     try {
       const { ok, data } = await backend.get("/api/auth/me", cookie);
-      if (ok) context.locals.user = data.user;
+      if (ok) { context.locals.user = data.user; sessionEnded = data.session_ended || ""; }
     } catch (err) {
       console.error("Could not reach the backend for session lookup:", err.message);
     }
@@ -43,8 +44,14 @@ export const onRequest = defineMiddleware(async (context, next) => {
   if (context.locals.user?.org_setup_pending && pathname !== "/welcome" && pathname !== "/logout" && !pathname.startsWith("/api/") && !pathname.startsWith("/_astro") && !pathname.startsWith("/favicon")) {
     return context.redirect(`/welcome?next=${encodeURIComponent(pathname + search)}`);
   }
+  // A new organisation's owner picks a plan (Free included) before seeing the app. Held here until they do.
+  if (context.locals.user?.org_plan_pending && !context.locals.user.org_setup_pending && pathname !== "/choose-plan" && pathname !== "/logout" && !pathname.startsWith("/api/") && !pathname.startsWith("/_astro") && !pathname.startsWith("/favicon")) {
+    return context.redirect(`/choose-plan?next=${encodeURIComponent(pathname + search)}`);
+  }
   if (!isPublic(pathname) && !context.locals.user) {
-    return context.redirect(`/login?next=${encodeURIComponent(pathname + search)}`);
+    // Signed out because the account signed in on another device: say so on the sign-in page.
+    const why = sessionEnded === "signed_in_elsewhere" ? "&error=signed_in_elsewhere" : "";
+    return context.redirect(`/login?next=${encodeURIComponent(pathname + search)}${why}`);
   }
 
   return next();

@@ -15,10 +15,10 @@ export const SETTINGS = {
 };
 
 /**
- * GEO_SETTINGS_PREFIX keeps a test run in its own rows ("test:META_APP_ID"), so tests can never read, overwrite or delete the settings an admin
+ * CITEXL_SETTINGS_PREFIX keeps a test run in its own rows ("test:META_APP_ID"), so tests can never read, overwrite or delete the settings an admin
  * saved. Real rows have no colon and are ignored whenever a prefix is set; prefixed rows are ignored when it is not.
  */
-const prefix = () => process.env.GEO_SETTINGS_PREFIX || "";
+const prefix = () => process.env.CITEXL_SETTINGS_PREFIX || "";
 const rowKey = (key) => prefix() + key;
 
 let cache = null;
