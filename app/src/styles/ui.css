@@ -665,7 +665,7 @@ tr[data-page]:hover td:last-child::after{color:var(--brand)}
    so a dense section splits into tabs rather than one endless scroll. */
 .subnav{
   display:flex; gap:2px; border-bottom:1px solid var(--line);
-  margin-bottom:var(--gap); overflow-x:auto; scrollbar-width:none; -ms-overflow-style:none;
+  margin-bottom:var(--gap); flex-wrap:wrap; scrollbar-width:none; -ms-overflow-style:none;
 }
 .subnav::-webkit-scrollbar{display:none}
 .subnav button{
@@ -1689,7 +1689,8 @@ a.kpi-tile:hover{background:var(--surface-2); text-decoration:none}
 @keyframes pulse{0%,100%{opacity:1} 50%{opacity:.35}}
 
 /* Tabs (component) ------------------------------------------------------- */
-.tabset{display:flex; gap:2px; border-bottom:1px solid var(--line); overflow-x:auto; overflow-y:hidden; scrollbar-width:thin; margin-bottom:var(--s-4)}
+/* Tabs wrap onto a second line at narrow widths instead of scrolling: a scrolling strip made the browser add a stray vertical scrollbar (980 px E2E). */
+.tabset{display:flex; flex-wrap:wrap; gap:2px; border-bottom:1px solid var(--line); margin-bottom:var(--s-4)}
 .tabset-tab{
   position:relative; display:inline-flex; align-items:center; gap:7px; padding:9px 12px; margin-bottom:-1px; white-space:nowrap;
   background:none; border:0; border-bottom:2px solid transparent; border-radius:0;

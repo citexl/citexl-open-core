@@ -17,6 +17,7 @@ if (Astro.locals.user) return Astro.redirect(safeNext);
 let error = authErrorText(Astro.url.searchParams.get("error"));
 let email = "";
 let challenge = "";
+let limitInfo = null;
 
 if (Astro.request.method === "POST") {
   const form = await Astro.request.formData();
@@ -26,10 +27,15 @@ if (Astro.request.method === "POST") {
   const postNext = safeNextOf(String(form.get("next") || ""));
   const code = String(form.get("code") || "");
   const posted = String(form.get("challenge") || "");
+  const endOthers = form.get("end_other_sessions") === "1";
   const { ok, data, setCookie } = posted
-    ? await backend.post("/api/auth/login/mfa", { challenge: posted, code })
-    : await backend.post("/api/auth/login", { email, password: String(form.get("password") || "") });
-  if (!ok) {
+    ? await backend.post("/api/auth/login/mfa", { challenge: posted, code, end_other_sessions: endOthers })
+    : await backend.post("/api/auth/login", { email, password: String(form.get("password") || ""), end_other_sessions: endOthers });
+  if (!ok && data.error === "too_many_sessions") {
+    // At the limit: show the devices that are signed in and let the person choose to sign those out and continue.
+    limitInfo = { message: data.message, sessions: data.sessions || [], limit: data.limit };
+    error = "";
+  } else if (!ok) {
     error = data.error || "Something went wrong.";
     if (posted && /took too long/.test(error) === false) challenge = posted; // wrong code: ask again
   } else if (data.mfa_required) {
@@ -59,6 +65,17 @@ if (Astro.request.method === "POST") {
 ) : (
 <AuthLayout title="Sign in — CiteXL" heading="Sign in" sub="Pick up where you left off.">
   {error && <div class="notice err" role="alert"><p>{error}</p></div>}
+  {limitInfo && (
+    <div class="notice err" role="alert">
+      <p>{limitInfo.message}</p>
+      <ul class="au-devices">
+        {limitInfo.sessions.map((s) => (
+          <li>{(s.user_agent || "Unknown device").slice(0, 80)}{s.signed_in_at ? ` · signed in ${new Date(s.signed_in_at).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" })}` : ""}</li>
+        ))}
+      </ul>
+      <p>Enter your password again and tick the box to log out the other devices and continue.</p>
+    </div>
+  )}
   <ProviderButtons next={safeNext} />
   <form method="POST" class="au-form">
     <input type="hidden" name="next" value={safeNext} />
@@ -70,6 +87,9 @@ if (Astro.request.method === "POST") {
       <div class="au-row"><label for="password">Password</label><a href="/forgot-password">Forgot password?</a></div>
       <input id="password" name="password" type="password" autocomplete="current-password" required />
     </div>
+    {limitInfo && (
+      <label class="au-check"><input type="checkbox" name="end_other_sessions" value="1" /> Log out the other devices and continue</label>
+    )}
     <button class="btn" type="submit">Sign in</button>
   </form>
   <p class="au-alt" slot="below">

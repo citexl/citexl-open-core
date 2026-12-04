@@ -2,6 +2,7 @@
 export const prerender = false;
 import AppShell from "../../layouts/AppShell.astro";
 import { backend, cookieOf } from "../../lib/backend.js";
+import { dateLabel } from "../../lib/format.js";
 import { loadEntitlements, isFull } from "../../lib/entitlements.js";
 import PlanLimit from "../../components/ui/PlanLimit.astro";
 
@@ -145,7 +146,7 @@ if (canManage) {
 }
 
 const ROLE_LABEL = { owner: "Owner", admin: "Admin", member: "Member", viewer: "Viewer" };
-const date = (t) => new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+const date = (t) => dateLabel(t);
 /* The only owner cannot leave (the organisation would have nobody in charge). If they are also the only person, deleting the organisation is the way out. */
 const ownerCount = members.filter((m) => m.role === "owner" && m.status !== "suspended").length;
 const soleOwner = isOwner && ownerCount === 1;
@@ -195,7 +196,7 @@ const canRemove = (m) => !m.is_you && (isOwner || (yourRole === "admin" && (m.ro
     ) : (
       <>
         <div class="panel" data-tm-pane="people">
-          <h3>Members <span class="count">{members.length}</span></h3>
+          <h3>Members <span class="count" data-tm-count>{members.length}</span></h3>
           {members.length > 6 && <input class="tm-search" type="search" placeholder="Search members" aria-label="Search members" data-tm-search autocomplete="off" />}
           <div class="table-wrap">
             <table class="data tm-table">
@@ -651,6 +652,11 @@ const canRemove = (m) => !m.is_you && (isOwner || (yourRole === "admin" && (m.ro
   document.querySelector("[data-tm-search]")?.addEventListener("input", (e) => {
     const q = e.target.value.trim().toLowerCase();
     document.querySelectorAll("tr[data-text]").forEach((r) => { r.hidden = q && r.getAttribute("data-text").indexOf(q) === -1; });
+    // The header count follows the search: "1 of 10" while searching, the full total otherwise.
+    const rows = [...document.querySelectorAll("tr[data-text]")];
+    const shown = rows.filter((r) => !r.hidden).length;
+    const counter = document.querySelector("[data-tm-count]");
+    if (counter) counter.textContent = q ? `${shown} of ${rows.length}` : String(rows.length);
   });
   // A role of Admin reaches every project, so the project picker is not needed.
   const role = document.getElementById("tm-role");

@@ -22,6 +22,16 @@ npm install && npm start                   # the tables are created on first sta
 cd ../app && npm install && npm run dev    # http://localhost:4321
 ```
 
+## Documentation
+
+- `docs/FEATURES.md`: what is in this repository and what is not.
+- `docs/ARCHITECTURE.md`: how the parts fit together.
+- `docs/LICENSING.md`: the licence, and the licences of what we depend on.
+
+## Contributing
+
+Contributions are welcome. Read `CONTRIBUTING.md` first: it explains how to run the project, run the tests, and send a change. Everyone taking part follows the `CODE_OF_CONDUCT.md`. Please report security problems privately, as described in `SECURITY.md`.
+
 ## Licence
 
-See `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES` for the licence and the third-party components.
+CiteXL Open Core is licensed under the Apache License 2.0. See `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES` for the licence and the third-party components, and `docs/LICENSING.md` for a plain-language summary.

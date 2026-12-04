@@ -3,6 +3,7 @@ import {
   createAccount,
   authenticate,
   createSession,
+  admitLogin,
   destroySession,
   setSessionCookie,
   clearSessionCookie,
@@ -107,8 +108,9 @@ authRouter.post("/login", async (req, res) => {
   // Two-factor on: the password alone is not enough. No session yet, only a short-lived challenge to send back with the code.
   if (await mfaEnabled(result.user.id)) return res.json({ mfa_required: true, challenge: makeChallenge(result.user.id) });
 
-  const session = await createSession(result.user.id, req.headers["user-agent"]);
-  setSessionCookie(res, session);
+  const admitted = await admitLogin(result.user.id, { endOthers: req.body?.end_other_sessions === true, userAgent: req.headers["user-agent"] });
+  if (admitted.error) return res.status(409).json({ error: admitted.error, message: `This account is signed in on ${admitted.limit} devices already. Sign out one of them, or log out the other devices and continue.`, limit: admitted.limit, sessions: admitted.sessions });
+  setSessionCookie(res, admitted.session);
   res.json({ user: result.user });
 });
 
@@ -119,8 +121,9 @@ authRouter.post("/login/mfa", async (req, res) => {
   if (tooManyTries(userId)) return res.status(429).json({ error: "Too many wrong codes. Wait ten minutes and try again." });
   if (!(await checkMfaCode(userId, req.body?.code))) { noteFailure(userId); return res.status(401).json({ error: "That code is not right." }); }
   const user = await one("SELECT id, email, name, role, org_id FROM users WHERE id = $1", [userId]);
-  const session = await createSession(user.id, req.headers["user-agent"]);
-  setSessionCookie(res, session);
+  const admitted = await admitLogin(user.id, { endOthers: req.body?.end_other_sessions === true, userAgent: req.headers["user-agent"] });
+  if (admitted.error) return res.status(409).json({ error: admitted.error, message: `This account is signed in on ${admitted.limit} devices already. Sign out one of them, or log out the other devices and continue.`, limit: admitted.limit, sessions: admitted.sessions });
+  setSessionCookie(res, admitted.session);
   res.json({ user });
 });
 

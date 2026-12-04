@@ -41,8 +41,9 @@
 .gx-card-fill > .card-body { flex: 1; }
 
 /* KPI band: one joined surface of tiles */
-.gx-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 1px; background: var(--rule); border: 1px solid var(--rule); border-radius: var(--rad-card); overflow: hidden; box-shadow: var(--e0); }
-.gx-kpi { position: relative; display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 16px 18px 12px; background: var(--surface); color: var(--ink); text-decoration: none; }
+/* Dividers are drawn on each tile (inset shadow), not by a grey gap, so a row with fewer tiles than columns leaves no grey cell behind. */
+.gx-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--rad-card); overflow: hidden; box-shadow: var(--e0); }
+.gx-kpi { position: relative; display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 16px 18px 12px; background: var(--surface); color: var(--ink); text-decoration: none; box-shadow: inset -1px 0 0 var(--rule), inset 0 -1px 0 var(--rule); }
 a.gx-kpi:hover { background: var(--surface-2); text-decoration: none; color: var(--ink); }
 .gx-kpi-label { display: flex; align-items: center; gap: 7px; color: var(--ink-2); font-size: 13px; font-weight: 550; }
 .gx-kpi-label .gx-icon { color: var(--kci, var(--ink-3)); }
@@ -200,7 +201,7 @@ a.gx-rec.is-ai:hover { border-color: transparent; }
 table.data .gx-etag { max-width: 200px; }
 
 /* underline tabs that link to sibling pages */
-.gx-tabs { display: flex; gap: 4px; margin: 0 0 var(--gap); border-bottom: 1px solid var(--rule); overflow-x: auto; }
+.gx-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 var(--gap); border-bottom: 1px solid var(--rule); }
 .gx-tabs a { display: inline-flex; align-items: center; gap: 8px; padding: 10px 14px; margin-bottom: -1px; border-bottom: 2px solid transparent; color: var(--ink-2); font-size: 14px; font-weight: 600; text-decoration: none; white-space: nowrap; }
 .gx-tabs a small { font-size: 12px; font-weight: 500; color: var(--ink-3); }
 .gx-tabs a:hover { color: var(--ink); text-decoration: none; }
@@ -235,7 +236,7 @@ a.gx-rec-row:hover { background: var(--surface-2); text-decoration: none; color:
 .gx-acts .gx-act .gx-act-meta { margin: 2px 0 0; }
 
 /* in-page sticky section bar (Keywords, Organic, Backlinks) */
-.gx-subnav { position: sticky; top: 0; z-index: 8; display: flex; align-items: center; gap: 4px; overflow-x: auto; padding: 6px; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--rad-card); box-shadow: var(--e0); scrollbar-width: none; }
+.gx-subnav { position: sticky; top: 0; z-index: 8; display: flex; align-items: center; gap: 4px; overflow-x: auto; overflow-y: hidden; padding: 6px; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--rad-card); box-shadow: var(--e0); scrollbar-width: none; }
 .gx-subnav::-webkit-scrollbar { display: none; }
 .gx-subnav a { display: inline-flex; align-items: center; gap: 6px; padding: 7px 13px; border-radius: var(--rad-ctl); font-size: 13px; font-weight: 600; color: var(--ink-2); text-decoration: none; white-space: nowrap; transition: background 120ms var(--ease), color 120ms var(--ease); }
 .gx-subnav a:hover { background: var(--surface-2); color: var(--ink); text-decoration: none; }
@@ -267,7 +268,7 @@ a.gx-rec-row:hover { background: var(--surface-2); text-decoration: none; color:
 
 /* One tab system. Page tabs (underline): .gx-tabs links, nav.subnav buttons, nav.ad-tabs buttons all look the same.
    In-page jump bars keep .gx-subnav (pill strip). Filter chips (.tab) use the cobalt wash, not black. */
-nav.subnav, nav.ad-tabs { display: flex; gap: 4px; margin: 0 0 var(--gap); border-bottom: 1px solid var(--rule); overflow-x: auto; scrollbar-width: none; }
+nav.subnav, nav.ad-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 var(--gap); border-bottom: 1px solid var(--rule); }
 nav.subnav button, nav.ad-tabs button { display: inline-flex; align-items: center; gap: 8px; padding: 10px 14px; margin-bottom: -1px; border: 0; border-bottom: 2px solid transparent; background: none; font: inherit; font-size: 14px; font-weight: 600; color: var(--ink-2); white-space: nowrap; cursor: pointer; }
 nav.subnav button:hover, nav.ad-tabs button:hover { color: var(--ink); }
 nav.subnav button[aria-selected="true"], nav.ad-tabs button[aria-selected="true"] { color: var(--cobalt-ink); border-bottom-color: var(--cobalt); }
@@ -280,3 +281,9 @@ nav.subnav button[aria-selected="true"] .n, nav.ad-tabs button[aria-selected="tr
 /* Number columns: the header sits over its figures (right), text columns stay left. Some page styles set every th to the left. */
 table.data thead th:not(.l):not(:first-child) { text-align: right; }
 table.data thead th.l, table.data thead th:first-child { text-align: left; }
+
+/* Layout containment at desktop widths (980 px and up): the page itself never scrolls sideways; tables, tab strips and
+   the schedule table keep their own scrollers. The date-range control stays on one line and does not wrap or overlap. */
+body { overflow-x: clip; }
+.gx-seg { flex: 0 0 auto; flex-wrap: nowrap; white-space: nowrap; }
+.gx-seg > a, .gx-seg > button { white-space: nowrap; }

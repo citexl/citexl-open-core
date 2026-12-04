@@ -51,24 +51,26 @@ export function validatePassword(password) {
 
 /* ---------- sessions ---------- */
 
-export async function createSession(userId, userAgent = null) {
+export async function createSession(userId, userAgent = null, client = null) {
   const id = crypto.randomBytes(32).toString("base64url");
   const expiresAt = new Date(Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000);
-  await query("INSERT INTO sessions (id, user_id, expires_at, user_agent) VALUES ($1, $2, $3, $4)", [
+  // With a client (inside admitLogin's lock) the rows are written on that connection, so the pool is never waited on twice.
+  const run = client ? (text, params) => client.query(text, params) : (text, params) => query(text, params);
+  await run("INSERT INTO sessions (id, user_id, expires_at, user_agent) VALUES ($1, $2, $3, $4)", [
     id,
     userId,
     expiresAt,
     userAgent ? String(userAgent).slice(0, 300) : null,
   ]);
-  await query("UPDATE users SET last_login_at = now() WHERE id = $1", [userId]);
-  await limitSessions(userId);
+  await run("UPDATE users SET last_login_at = now() WHERE id = $1", [userId]);
+  if (!client) await limitSessions(userId);
   return { id, expiresAt };
 }
 
-/** How many devices one account may be signed in on at once. MAX_SESSIONS_PER_USER (default 1; 0 means no limit). */
+/** How many devices one account may be signed in on at once. MAX_SESSIONS_PER_USER (default 3; 0 means no limit). */
 export const maxSessions = (env = process.env) => {
   const n = Number(env.MAX_SESSIONS_PER_USER);
-  return env.MAX_SESSIONS_PER_USER === undefined || env.MAX_SESSIONS_PER_USER === "" || !Number.isInteger(n) || n < 0 ? 1 : n;
+  return env.MAX_SESSIONS_PER_USER === undefined || env.MAX_SESSIONS_PER_USER === "" || !Number.isInteger(n) || n < 0 ? 3 : n;
 };
 
 /**
@@ -89,6 +91,64 @@ export async function limitSessions(userId, env = process.env) {
     [userId, max]
   );
   return ended.length;
+}
+
+/**
+ * The sign-in policy with a limit of concurrent devices (default 3). A login over the limit is refused with the devices that are signed in,
+ * unless the person chooses to sign those out ("log out other devices and continue"). The check and the change run under a per-account lock,
+ * so several logins at the same moment cannot all slip under the limit. Admins are exempt, as in limitSessions.
+ * Returns { ok: true, ended: n } or { error: "too_many_sessions", limit, sessions: [...] }.
+ */
+export async function admitLogin(userId, { endOthers = false, userAgent = null, env = process.env } = {}) {
+  const max = maxSessions(env);
+  const u = await one("SELECT role, email FROM users WHERE id = $1", [userId]);
+  const exempt = !u || u.role === "admin" || adminEmails().includes(String(u.email || "").toLowerCase());
+  if (!max || exempt) return { ok: true, ended: 0, session: await createSession(userId, userAgent) };
+  return withAccountLock(userId, async (client) => {
+    const active = await client.query(
+      "SELECT id, user_agent, created_at FROM sessions WHERE user_id = $1 AND ended_at IS NULL AND expires_at > now() ORDER BY created_at DESC",
+      [userId]
+    );
+    let ended = 0;
+    if (active.rows.length >= max) {
+      if (!endOthers) {
+        return {
+          error: "too_many_sessions",
+          limit: max,
+          sessions: active.rows.map((s) => ({ id: s.id, user_agent: s.user_agent, signed_in_at: s.created_at })),
+        };
+      }
+      // Keep the newest (max - 1) so the new session brings the account to the limit.
+      const keep = active.rows.slice(0, Math.max(0, max - 1)).map((s) => s.id);
+      const res = await client.query(
+        `UPDATE sessions SET ended_at = now(), ended_reason = 'signed_out_other_device'
+          WHERE user_id = $1 AND ended_at IS NULL AND NOT (id = ANY($2::text[]))`,
+        [userId, keep]
+      );
+      ended = res.rowCount;
+    }
+    // Created while the lock is held, so the next login waits and then counts this session.
+    const session = await createSession(userId, userAgent, client);
+    return { ok: true, ended, session };
+  });
+}
+
+/** Runs fn with an exclusive transaction-level lock for one account, so admission checks for that account never run side by side. */
+async function withAccountLock(userId, fn) {
+  const { getPool } = await import("../db/index.js");
+  const client = await getPool().connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`sessions:${userId}`]);
+    const out = await fn(client);
+    await client.query("COMMIT");
+    return out;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 /** Why a session that exists no longer works (for example "signed_in_elsewhere"), or null. */
